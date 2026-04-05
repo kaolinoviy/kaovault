@@ -1,0 +1,38 @@
+# Git
+.git
+.gitignore
+
+# Node
+node_modules
+frontend/node_modules
+frontend/.next
+
+# Rust build artifacts
+target
+
+# Python
+__pycache__
+*.pyc
+.venv
+venv
+
+# IDE
+.vscode
+.idea
+*.swp
+
+# Environment and secrets
+.env
+.env.*
+!.env.example
+agent.json
+id.json
+*.pem
+
+# Docker
+docker-compose.yml
+Dockerfile
+
+# Docs
+README.md
+*.md

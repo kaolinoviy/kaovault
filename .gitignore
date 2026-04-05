@@ -1,0 +1,49 @@
+# Dependencies
+node_modules/
+
+# Next.js
+.next/
+
+# Rust/Anchor
+target/
+
+# Archives
+*.tar.gz
+
+# Environment files (NEVER commit these)
+.env
+.env.local
+.env.production
+.env.*.local
+
+# Python
+venv/
+scripts_venv/
+__pycache__/
+*.pyc
+*.pyo
+*.egg-info/
+.pytest_cache/
+
+# Keypairs (CRITICAL — never commit private keys)
+*.json.bak
+agent.json
+id.json
+*-keypair.json
+
+# OS
+.DS_Store
+Thumbs.db
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# Logs
+*.log
+logs/
+
+# Alembic
+alembic/versions/*.pyc

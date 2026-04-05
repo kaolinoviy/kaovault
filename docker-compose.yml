@@ -1,0 +1,147 @@
+services:
+  # ─── PostgreSQL ─────────────────────────────────────────────────────────────
+  postgres:
+    image: postgres:16.2-alpine3.19
+    container_name: kaovault-db
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      POSTGRES_DB: kaovault
+      POSTGRES_USER: kaovault
+    # No external port mapping — only accessible within docker network
+    expose:
+      - "5432"
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U kaovault"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  # ─── AI Agent (Python / FastAPI) ────────────────────────────────────────────
+  agent:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: agent
+    container_name: kaovault-agent
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql://kaovault:${DB_PASSWORD}@postgres:5432/kaovault
+    # No external port — frontend server routes proxy to agent internally
+    expose:
+      - "8000"
+    volumes:
+      - ${AGENT_KEYPAIR_HOST_PATH:-./agent.json}:/home/agent/.config/solana/agent.json:ro
+      - model_data:/app/agent/data/models
+      - yield_data:/app/agent/data/yields
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "http://localhost:8000/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+    deploy:
+      resources:
+        limits:
+          memory: 1024M
+          cpus: '0.80'
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  # ─── Frontend (Next.js standalone) ──────────────────────────────────────────
+  frontend:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: frontend
+    container_name: kaovault-frontend
+    restart: unless-stopped
+    depends_on:
+      agent:
+        condition: service_healthy
+    environment:
+      NEXT_PUBLIC_AGENT_API_URL: ${NEXT_PUBLIC_AGENT_API_URL:-/api/agent}
+      NEXT_PUBLIC_SOLANA_RPC: ${NEXT_PUBLIC_SOLANA_RPC:-https://api.devnet.solana.com}
+      NEXT_PUBLIC_SOLANA_CLUSTER: ${NEXT_PUBLIC_SOLANA_CLUSTER:-devnet}
+      AGENT_INTERNAL_URL: http://agent:8000
+      AGENT_API_SECRET_KEY: ${API_SECRET_KEY}
+      ALLOW_PUBLIC_TRIGGER: ${ALLOW_PUBLIC_TRIGGER:-false}
+      TRIGGER_ADMIN_TOKEN: ${TRIGGER_ADMIN_TOKEN:-}
+    # No external port — nginx proxies both / and /api/ to frontend:3000
+    expose:
+      - "3000"
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  # ─── Nginx reverse proxy (optional, for production) ────────────────────────
+  nginx:
+    image: nginx:1.25.4-alpine
+    container_name: kaovault-nginx
+    restart: unless-stopped
+    depends_on:
+      - frontend
+      - agent
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      SERVER_NAME: ${SERVER_NAME:-localhost}
+    volumes:
+      - ./nginx.conf:/etc/nginx/templates/default.conf.template:ro
+      - certbot_certs:/etc/nginx/certs:ro
+      - certbot_data:/var/www/certbot:ro
+    # envsubst replaces ${SERVER_NAME} in nginx.conf at startup
+    command: /bin/sh -c "envsubst '$$SERVER_NAME' < /etc/nginx/templates/default.conf.template > /etc/nginx/nginx.conf && nginx -g 'daemon off;'"
+    healthcheck:
+      test: ["CMD", "wget", "--spider", "-q", "http://localhost:80/"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+    profiles:
+      - production
+
+  # ─── Certbot (SSL certificate provisioning) ──────────────────────────────
+  certbot:
+    image: certbot/certbot:v2.9.0
+    container_name: kaovault-certbot
+    volumes:
+      - certbot_certs:/etc/letsencrypt
+      - certbot_data:/var/www/certbot
+    restart: unless-stopped
+    # Initial certificate: override with docker compose run certbot certonly ...
+    entrypoint: "/bin/sh -c 'trap exit TERM; while :; do certbot renew --webroot -w /var/www/certbot; sleep 12h & wait $${!}; done'"
+    profiles:
+      - production
+
+volumes:
+  pg_data:
+  model_data:
+  yield_data:
+  certbot_certs:
+  certbot_data:
