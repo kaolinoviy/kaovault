@@ -16,7 +16,19 @@ const AGENT_API_SECRET = process.env.AGENT_API_SECRET_KEY || "";
 const ALLOWED_PREFIXES = [
   "/health",
   "/vault/",
+  "/vaults/",
   "/stats",
+  "/benchmarks",
+  "/webhooks",
+  "/treasury",
+  "/metrics",
+  "/leaderboard",
+  "/insurance/",
+  "/insurance",
+  "/governance/",
+  "/governance",
+  "/activity",
+  "/backtest",
 ];
 
 function isAllowed(path: string): boolean {

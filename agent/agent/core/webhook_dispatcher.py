@@ -1,9 +1,5 @@
-"""
-Webhook dispatcher for external integrations.
-
-Sends event payloads to registered webhook URLs.
-Supports retry logic and async dispatch to avoid blocking the main loop.
-"""
+# webhook dispatcher for external integrations
+# sends event payloads to registered webhook urls
 import asyncio
 import structlog
 import httpx
@@ -13,7 +9,6 @@ from sqlalchemy import select
 
 log = structlog.get_logger()
 
-# Shared HTTP client for webhook delivery
 _webhook_client: Optional[httpx.AsyncClient] = None
 
 
@@ -29,14 +24,6 @@ async def dispatch_webhook(
     event_type: str,
     payload: dict,
 ):
-    """
-    Send event payload to all active webhook subscribers for a vault.
-
-    Args:
-        vault_pubkey: Vault whose subscribers should be notified
-        event_type: Event type (rebalance, circuit_breaker, daily_summary, etc.)
-        payload: Event data to send as JSON POST body
-    """
     try:
         from agent.db.engine import AsyncSessionLocal
         from agent.db.models import WebhookSubscription
@@ -61,7 +48,7 @@ async def dispatch_webhook(
         }
 
         for sub in subscriptions:
-            # Check if this subscription wants this event type
+            # check if this subscription wants this event type
             if event_type not in (sub.events or []):
                 continue
 
@@ -112,5 +99,5 @@ async def _send_webhook(
         if attempt < max_retries:
             await asyncio.sleep(2 ** attempt)
 
-    # After all retries failed, log but don't deactivate
+    # after all retries failed, log but don't deactivate
     log.error("webhook.exhausted", url=url[:50], subscription_id=str(subscription_id))

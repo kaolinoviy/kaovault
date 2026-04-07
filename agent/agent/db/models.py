@@ -15,35 +15,34 @@ class Base(DeclarativeBase):
 class DecisionLog(Base):
     __tablename__ = "decision_log"
 
-    # D-1 FIX: Use native PostgreSQL UUID type (16 bytes) instead of String(36)
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     vault_pubkey = Column(String(44), nullable=False, index=True)
     sequence = Column(BigInteger, nullable=False)
     decision_hash = Column(String(64), nullable=False, unique=True)
 
-    # Allocations
+    # allocations
     staking_bps = Column(Integer, nullable=False)
     lending_bps = Column(Integer, nullable=False)
     trading_bps = Column(Integer, nullable=False)
 
-    # AI signals
+    # ai signals
     confidence_score = Column(Integer, nullable=False)
     market_volatility = Column(Integer, nullable=False)
     sol_price_usd = Column(Numeric(12, 4), nullable=False)
 
-    # MPT output
+    # mpt output
     expected_return = Column(Float)
     sharpe_ratio = Column(Float)
     portfolio_std = Column(Float)
 
-    # Execution state
+    # execution state
     on_chain_submitted = Column(Boolean, default=False)
     on_chain_executed = Column(Boolean, default=False)
     safe_mode_triggered = Column(Boolean, default=False)
     submit_tx_sig = Column(String(88))
     execute_tx_sig = Column(String(88))
 
-    # Raw market snapshot — JSONB for queryable storage
+    # raw market snapshot
     market_snapshot = Column(JSONB)
 
     created_at = Column(DateTime(timezone=True), server_default=func.now())
@@ -59,7 +58,6 @@ class DecisionLog(Base):
 class VaultSnapshot(Base):
     __tablename__ = "vault_snapshot"
 
-    # D-1 FIX: Use native PostgreSQL UUID type (16 bytes) instead of String(36)
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     vault_pubkey = Column(String(44), nullable=False, index=True)
     value_lamports = Column(BigInteger, nullable=False)
@@ -74,13 +72,12 @@ class VaultSnapshot(Base):
 
     __table_args__ = (
         Index("ix_snapshot_vault_time", "vault_pubkey", "recorded_at"),
-        # D-3 FIX: Standalone index for the cleanup job's WHERE recorded_at < cutoff query
         Index("ix_snapshot_recorded_at", "recorded_at"),
     )
 
 
 class TelegramLink(Base):
-    """Persistent Telegram user → wallet mapping (replaces in-memory dict)."""
+    """telegram user -> wallet mapping"""
     __tablename__ = "telegram_link"
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
@@ -95,7 +92,7 @@ class TelegramLink(Base):
 
 
 class PositionState(Base):
-    """Persisted position tracker state for agent restart recovery."""
+    """position tracker state for agent restart recovery"""
     __tablename__ = "position_state"
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
@@ -114,17 +111,113 @@ class PositionState(Base):
 
 
 class WebhookSubscription(Base):
-    """Webhook subscription for external integrations (Slack, Discord, ERPs)."""
+    """webhook subscription for external integrations"""
     __tablename__ = "webhook_subscription"
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     vault_pubkey = Column(String(44), nullable=False, index=True)
     url = Column(String(512), nullable=False)
-    events = Column(JSONB, nullable=False, default=list)  # ["rebalance", "circuit_breaker", ...]
+    events = Column(JSONB, nullable=False, default=list)
     is_active = Column(Boolean, default=True)
     created_at = Column(DateTime(timezone=True), server_default=func.now())
 
     __table_args__ = (
         Index("ix_webhook_vault_active", "vault_pubkey", "is_active"),
+    )
+
+
+class MlTrainingData(Base):
+    """ml feedback loop - stores actual outcomes of ai decisions"""
+    __tablename__ = "ml_training_data"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    decision_id = Column(UUID(as_uuid=True), nullable=False, index=True)
+    vault_pubkey = Column(String(44), nullable=False, index=True)
+    sequence = Column(BigInteger, nullable=False)
+    
+    # decision inputs
+    sol_price_at_decision = Column(Numeric(12, 4), nullable=False)
+    volatility_at_decision = Column(Float, nullable=False)
+    momentum_at_decision = Column(Float, nullable=False)
+    macro_risk_free_rate = Column(Float)
+    macro_dxy = Column(Float)
+    
+    # allocations
+    staking_bps = Column(Integer, nullable=False)
+    lending_bps = Column(Integer, nullable=False)
+    trading_bps = Column(Integer, nullable=False)
+    
+    # realized outcomes
+    value_at_decision = Column(BigInteger, nullable=False)
+    value_after_1d = Column(BigInteger)
+    value_after_7d = Column(BigInteger)
+    value_after_30d = Column(BigInteger)
+    
+    # computed returns
+    realized_return_1d = Column(Float)
+    realized_return_7d = Column(Float)
+    realized_return_30d = Column(Float)
+    
+    # protocol yields
+    marinade_apy = Column(Float)
+    marginfi_apy = Column(Float)
+    kamino_apy = Column(Float)
+    
+    # training status
+    is_backfilled = Column(Boolean, default=False)
+    used_for_training = Column(Boolean, default=False)
+    training_batch_id = Column(String(64))
+    
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+    updated_at = Column(DateTime(timezone=True), onupdate=func.now())
+
+    __table_args__ = (
+        UniqueConstraint("vault_pubkey", "sequence", name="uq_ml_training_vault_seq"),
+        Index("ix_ml_training_vault_time", "vault_pubkey", "created_at"),
+        Index("ix_ml_training_unused", "used_for_training", "realized_return_7d"),
+    )
+
+
+class StrategyPerformance(Base):
+    """aggregated performance metrics per vault"""
+    __tablename__ = "strategy_performance"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    vault_pubkey = Column(String(44), nullable=False, unique=True)
+    vault_owner = Column(String(44), nullable=False, index=True)
+    risk_profile = Column(String(20), nullable=False)
+    
+    # performance metrics
+    total_decisions = Column(Integer, default=0)
+    total_rebalances = Column(Integer, default=0)
+    
+    # returns
+    avg_return_1d = Column(Float)
+    avg_return_7d = Column(Float)
+    avg_return_30d = Column(Float)
+    max_return = Column(Float)
+    min_return = Column(Float)
+    
+    # risk metrics
+    sharpe_ratio = Column(Float)
+    max_drawdown_pct = Column(Float)
+    volatility = Column(Float)
+    
+    # win rate
+    profitable_decisions = Column(Integer, default=0)
+    unprofitable_decisions = Column(Integer, default=0)
+    win_rate_pct = Column(Float)
+    
+    # social trading
+    is_public = Column(Boolean, default=False)
+    rank_score = Column(Float, default=0)
+    
+    first_decision_at = Column(DateTime(timezone=True))
+    last_decision_at = Column(DateTime(timezone=True))
+    updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+    __table_args__ = (
+        Index("ix_strategy_public_rank", "is_public", "rank_score"),
+        Index("ix_strategy_risk_profile", "risk_profile", "rank_score"),
     )
 

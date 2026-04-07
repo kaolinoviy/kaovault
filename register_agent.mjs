@@ -3,19 +3,37 @@ import { PublicKey, Keypair } from "@solana/web3.js";
 import fs from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
-import dotenv from "dotenv";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-dotenv.config({ path: path.join(__dirname, ".env") });
+
+const envPath = path.join(__dirname, ".env");
+if (fs.existsSync(envPath)) {
+  const envRaw = fs.readFileSync(envPath, "utf8");
+  for (const line of envRaw.split(/\r?\n/)) {
+    if (!line || line.trim().startsWith("#") || !line.includes("=")) continue;
+    const idx = line.indexOf("=");
+    const key = line.slice(0, idx).trim();
+    const value = line.slice(idx + 1).trim().replace(/^"|"$/g, "");
+    if (!(key in process.env)) process.env[key] = value;
+  }
+}
 
 if (!process.env.AGENT_PUBKEY) {
   console.error("ERROR: AGENT_PUBKEY not set in .env");
   process.exit(1);
 }
 
-const PROGRAM_ID = new PublicKey(process.env.PROGRAM_ID || "GG4PP13Emtk3zo9yPS1BghuVr6EjpXU6Qfh9LDid8Sr6");
+const PROGRAM_ID = new PublicKey(process.env.PROGRAM_ID || "7ecQJ2tCBJ72wNswxjdexWoin2p3nu7y4totC2Ve3SsX");
 const AGENT_PUBKEY = new PublicKey(process.env.AGENT_PUBKEY);
 const SOLANA_NETWORK = process.env.SOLANA_NETWORK || "devnet";
+
+// Pyth SOL/USD price feed — network-specific
+// Source: https://pyth.network/developers/price-feed-ids
+const PYTH_SOL_FEED = new PublicKey(
+  SOLANA_NETWORK === "mainnet-beta"
+    ? "H6ARHf6YXhGYeQfUzQNGk6rDNnLBQKrenN712K4AQJEG"  // mainnet-beta
+    : "J83w4HKfqxwcq3BEMMkPFSppX3gqekLyLJBexebFVkix"  // devnet
+);
 const heliusBase = SOLANA_NETWORK === "mainnet-beta"
   ? "https://mainnet.helius-rpc.com"
   : "https://devnet.helius-rpc.com";
@@ -58,8 +76,10 @@ async function main() {
     console.log("Registering agent...");
   }
 
+  console.log("Pyth SOL/USD feed:", PYTH_SOL_FEED.toBase58(), `(${SOLANA_NETWORK})`);
+
   const tx = await program.methods
-    .registerAgent(AGENT_PUBKEY)
+    .registerAgent(AGENT_PUBKEY, PYTH_SOL_FEED)
     .accounts({
       agentState: agentPda,
       authority: authority.publicKey,

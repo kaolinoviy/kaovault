@@ -1,10 +1,4 @@
-"""
-FastAPI application. Exposes REST API for the frontend.
-The scheduler runs the agent loop internally.
-
-Security: slowapi rate limiting (TZ П.5)
-Autonomy: Agent watchdog with heartbeat (TZ П.3)
-"""
+# fastapi rest api, scheduler, watchdog
 import asyncio
 import hmac
 import logging
@@ -43,39 +37,36 @@ structlog.configure(
 
 log = structlog.get_logger()
 
-# Rate limiter (TZ П.5: API security)
 limiter = Limiter(key_func=get_remote_address, default_limits=["60/minute"])
 
-# ─── Shared state ───────────────────────────────────────────────────────────────────
+# Shared state between different parts of the application
 agent_loop: AgentLoop = None
 scheduler: AsyncIOScheduler = None
 _cycle_lock = asyncio.Lock()
 
-# ─── Agent Watchdog (TZ П.3: полная автономность) ──────────────────────────────────
+# Watchdog state to monitor the agent's health
 _watchdog_state = {
     "last_cycle_start": None,     # timestamp of last cycle start
     "last_cycle_end": None,       # timestamp of last cycle end
-    "last_cycle_status": None,    # "success" | "error" | "skipped"
+    "last_cycle_status": None,    # success | error | skipped
     "consecutive_failures": 0,    # count of consecutive failures
     "total_cycles": 0,            # lifetime cycle count
     "total_errors": 0,            # lifetime error count
     "started_at": time.time(),    # agent startup timestamp
 }
-_WATCHDOG_MAX_FAILURES = 5        # auto-restart agent loop after N consecutive failures
-_WATCHDOG_STALE_THRESHOLD = 1800  # 30 min without cycle = stale (interval is 15 min)
+_WATCHDOG_MAX_FAILURES = 5        # restart after this many consecutive failures
+_WATCHDOG_STALE_THRESHOLD = 1800  # 30 min without a cycle = stale
 
 # Base58 character set for pubkey validation
 _BASE58_RE = re.compile(r"^[1-9A-HJ-NP-Za-km-z]{32,44}$")
 
 
 def _is_valid_pubkey(s: str) -> bool:
-    """Quick client-side check that a string looks like a Solana pubkey."""
     return bool(_BASE58_RE.match(s))
 
 
 async def _run_cycle_with_locks():
-    """Run one cycle with both local and Postgres advisory locks.
-    Includes watchdog heartbeat tracking for TZ П.3 full autonomy."""
+    """run one agent cycle, holding both local lock and pg advisory lock"""
     if agent_loop is None:
         return "not_initialized"
     if _cycle_lock.locked():
@@ -117,21 +108,18 @@ async def _run_cycle_with_locks():
 
 
 async def _watchdog_check():
-    """Periodic watchdog: detects stalled agent and auto-restarts if needed (TZ П.3)."""
     global agent_loop
 
     now = time.time()
     last_end = _watchdog_state.get("last_cycle_end")
     consecutive = _watchdog_state.get("consecutive_failures", 0)
 
-    # Check for stale agent (no cycle completed in 2x the interval)
     if last_end and (now - last_end) > _WATCHDOG_STALE_THRESHOLD:
         log.error(
             "watchdog.agent_stale",
             last_cycle_ago_sec=round(now - last_end),
             threshold=_WATCHDOG_STALE_THRESHOLD,
         )
-        # Force re-initialization
         try:
             old_loop = agent_loop
             agent_loop = AgentLoop()
@@ -142,7 +130,6 @@ async def _watchdog_check():
         except Exception as e:
             log.error("watchdog.restart_failed", error=str(e))
 
-    # Check for too many consecutive failures
     elif consecutive >= _WATCHDOG_MAX_FAILURES:
         log.error(
             "watchdog.too_many_failures",
@@ -161,8 +148,6 @@ async def _watchdog_check():
 
 
 async def _cleanup_old_snapshots():
-    """Delete old snapshots and decision logs to prevent unbounded DB growth.
-    Uses batched deletes to avoid locking tables for too long."""
     snapshot_cutoff = datetime.now(timezone.utc) - timedelta(days=30)
     decision_cutoff = datetime.now(timezone.utc) - timedelta(days=settings.DECISION_LOG_RETENTION_DAYS)
     batch_size = 5000
@@ -170,9 +155,7 @@ async def _cleanup_old_snapshots():
     total_decision_deleted = 0
     try:
         async with AsyncSessionLocal() as session:
-            # D-2 FIX: Use direct WHERE clause with LIMIT via raw SQL for faster batched deletes.
-            # The previous subquery pattern (DELETE WHERE id IN (SELECT id ... LIMIT N))
-            # generates inefficient query plans on PostgreSQL for large tables.
+            # batched delete - subquery pattern is slow on pg for large tables
             while True:
                 result = await session.execute(
                     text(
@@ -211,14 +194,12 @@ async def _cleanup_old_snapshots():
 
 
 async def _send_daily_summaries():
-    """Send daily portfolio summary to all Telegram subscribers."""
     try:
         from agent.bot import broadcast_daily_summary
         from agent.core.solana_client import SolanaAgentClient
         from agent.core.apy_engine import calculate_apy
         from agent.db.models import VaultSnapshot, TelegramLink
 
-        # Get all unique wallet pubkeys with Telegram subscriptions
         async with AsyncSessionLocal() as session:
             result = await session.execute(
                 select(TelegramLink.wallet_pubkey).distinct()
@@ -235,7 +216,6 @@ async def _send_daily_summaries():
                 if not vault:
                     continue
 
-                # Fetch snapshots for APY
                 async with AsyncSessionLocal() as session:
                     snap_result = await session.execute(
                         select(VaultSnapshot)
@@ -256,6 +236,20 @@ async def _send_daily_summaries():
                 value_sol = vault["current_value"] / 1e9
                 await broadcast_daily_summary(wallet, apy, value_sol)
 
+                from agent.core.webhook_dispatcher import dispatch_webhook
+                await dispatch_webhook(
+                    vault_pubkey=vault["pubkey"],
+                    event_type="daily_summary",
+                    payload={
+                        "vault_owner": wallet,
+                        "value_sol": value_sol,
+                        "apy_7d": apy.get("apy_7d", 0),
+                        "apy_30d": apy.get("apy_30d", 0),
+                        "apy_all_time": apy.get("apy_all_time", 0),
+                        "total_return_pct": apy.get("total_return_pct", 0),
+                    },
+                )
+
             except Exception as e:
                 log.warning("daily_summary.vault_failed", wallet=wallet[:16], error=str(e))
 
@@ -267,7 +261,6 @@ async def _send_daily_summaries():
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    """Modern lifespan handler replacing deprecated on_event."""
     global agent_loop, scheduler
     settings.validate_required()
     await init_db()
@@ -275,7 +268,6 @@ async def lifespan(app: FastAPI):
     agent_loop = AgentLoop()
 
     async def _scheduled_cycle():
-        """Scheduled wrapper that executes exactly one locked cycle."""
         await _run_cycle_with_locks()
 
     scheduler = AsyncIOScheduler()
@@ -302,7 +294,6 @@ async def lifespan(app: FastAPI):
         id="daily_summary",
         max_instances=1,
     )
-    # Watchdog: check agent health every 5 minutes (TZ П.3)
     scheduler.add_job(
         _watchdog_check,
         "interval",
@@ -313,11 +304,10 @@ async def lifespan(app: FastAPI):
     scheduler.start()
     log.info("agent.started", interval=settings.DECISION_INTERVAL_SECONDS)
 
-    # Start Telegram bot in background
     from agent.bot import start_bot as start_tg_bot
     asyncio.create_task(start_tg_bot())
 
-    yield  # app is running
+    yield
 
     if scheduler:
         scheduler.shutdown()
@@ -390,7 +380,7 @@ async def verify_api_key(x_api_key: str = Header(default=None)):
 
 @app.get("/health")
 async def health(request: Request):
-    """Detailed health check — verifies DB, RPC, agent status, and watchdog state (TZ П.3)."""
+    """detailed health check — verifies db, rpc, agent status, and watchdog state."""
     now = time.time()
     checks = {
         "status": "ok",
@@ -463,13 +453,24 @@ async def trigger_cycle(_auth: bool = Depends(verify_api_key)):
     return {"status": "triggered"}
 
 
-@app.get("/vault/{owner_pubkey}")
-async def get_vault(owner_pubkey: str, _auth: bool = Depends(verify_api_key)):
+@app.get("/vaults/{owner_pubkey}")
+async def get_all_vaults(owner_pubkey: str, _auth: bool = Depends(verify_api_key)):
+    """Fetch all vaults (up to 3) for a given owner. Returns a list."""
     if agent_loop is None:
         raise HTTPException(503, "Agent not initialised")
     if not _is_valid_pubkey(owner_pubkey):
         raise HTTPException(400, "Invalid public key format")
-    vault = await agent_loop.solana.get_vault_state(owner_pubkey)
+    vaults = await agent_loop.solana.get_all_vaults_for_owner(owner_pubkey)
+    return {"vaults": vaults}
+
+
+@app.get("/vault/{owner_pubkey}")
+async def get_vault(owner_pubkey: str, vault_index: int = 0, _auth: bool = Depends(verify_api_key)):
+    if agent_loop is None:
+        raise HTTPException(503, "Agent not initialised")
+    if not _is_valid_pubkey(owner_pubkey):
+        raise HTTPException(400, "Invalid public key format")
+    vault = await agent_loop.solana.get_vault_state(owner_pubkey, vault_index=vault_index)
     if not vault:
         raise HTTPException(404, "Vault not found")
 
@@ -928,6 +929,1032 @@ async def list_webhooks(
         {"url": r.url, "events": r.events, "created_at": r.created_at.isoformat() if r.created_at else None}
         for r in rows
     ]
+
+
+# ─── Treasury Management ──────────────────────────────────────────────────────
+
+@app.get("/treasury", tags=["Protocol"])
+@limiter.limit("30/minute")
+async def get_treasury_status(
+    request: Request,
+    _auth: bool = Depends(verify_api_key),
+):
+    """
+    Get protocol treasury state: total fees collected, withdrawals, and available balance.
+    Reads on-chain TreasuryState PDA.
+    """
+    from agent.core.solana_client import SolanaAgentClient
+    from solders.pubkey import Pubkey
+
+    client = SolanaAgentClient()
+    try:
+        program = await client._get_program()
+        TREASURY_SEED = b"treasury_v1"
+        program_id = Pubkey.from_string(settings.PROGRAM_ID)
+        treasury_pda, _ = Pubkey.find_program_address([TREASURY_SEED], program_id)
+
+        try:
+            state = await program.account["TreasuryState"].fetch(treasury_pda)
+            available = max(0, state.total_fees_collected - state.total_withdrawals)
+            return {
+                "pubkey": str(treasury_pda),
+                "authority": str(state.authority),
+                "total_fees_collected_lamports": state.total_fees_collected,
+                "total_withdrawals_lamports": state.total_withdrawals,
+                "available_balance_lamports": available,
+                "total_fees_collected_sol": round(state.total_fees_collected / 1e9, 6),
+                "total_withdrawals_sol": round(state.total_withdrawals / 1e9, 6),
+                "available_balance_sol": round(available / 1e9, 6),
+                "created_at": state.created_at,
+            }
+        except Exception:
+            raise HTTPException(404, "Treasury not initialized. Call init_treasury on-chain first.")
+    finally:
+        await client.close()
+
+
+# ─── CEX Integration ─────────────────────────────────────────────────────────
+
+@app.get("/cex/arbitrage", tags=["CEX Integration"])
+async def get_cex_arbitrage_opportunities(
+    defi_price: float = Query(default=0, description="Current DeFi SOL price (from Jupiter/Pyth). If 0, fetches automatically"),
+    _auth: bool = Depends(verify_api_key),
+):
+    """
+    Find arbitrage opportunities between CEX (Binance, Coinbase) and DeFi.
+    Returns opportunities where buying on one venue and selling on another
+    yields profit after all fees.
+    
+    Connects crypto yields to real-world economy via CEX integration.
+    """
+    if not settings.ENABLE_CEX_ARBITRAGE:
+        return {"enabled": False, "message": "CEX arbitrage disabled in configuration"}
+    
+    from agent.core.cex_integration import arbitrage_analyzer
+    from agent.core.market_analyzer import MarketAnalyzer
+    
+    try:
+        # If no DeFi price provided, fetch it
+        if defi_price == 0:
+            analyzer = MarketAnalyzer()
+            try:
+                pyth_data = await analyzer.fetch_sol_price_pyth()
+                defi_price = pyth_data["price"]
+            except Exception:
+                return {"error": "Failed to fetch DeFi price"}
+            finally:
+                await analyzer.close()
+        
+        # Find arbitrage opportunities
+        from decimal import Decimal
+        opportunities = await arbitrage_analyzer.find_arbitrage_opportunities(
+            Decimal(str(defi_price)),
+            defi_source="jupiter/pyth"
+        )
+        
+        return {
+            "enabled": True,
+            "defi_price": defi_price,
+            "opportunities_count": len(opportunities),
+            "opportunities": [
+                {
+                    "symbol": opp.symbol,
+                    "buy_exchange": opp.buy_exchange,
+                    "sell_exchange": opp.sell_exchange,
+                    "buy_price": float(opp.buy_price),
+                    "sell_price": float(opp.sell_price),
+                    "spread_pct": round(float(opp.spread_pct), 4),
+                    "net_profit_pct": round(float(opp.net_profit_pct), 4),
+                    "confidence": opp.confidence,
+                }
+                for opp in opportunities[:5]  # Top 5 opportunities
+            ],
+        }
+    except Exception as e:
+        log.error("cex.arbitrage.failed", error=str(e))
+        raise HTTPException(500, f"Failed to fetch CEX arbitrage data: {str(e)}")
+
+
+@app.get("/cex/prices", tags=["CEX Integration"])
+async def get_cex_prices(_auth: bool = Depends(verify_api_key)):
+    """
+    Get current SOL price from major CEXs (Binance, Coinbase).
+    Used for price discovery and arbitrage analysis.
+    """
+    from agent.core.cex_integration import binance_client, coinbase_client
+    
+    try:
+        binance_price = await binance_client.get_sol_price()
+        coinbase_price = await coinbase_client.get_sol_price()
+        
+        return {
+            "timestamp": int(time.time()),
+            "prices": {
+                "binance": {
+                    "bid": float(binance_price.bid) if binance_price else None,
+                    "ask": float(binance_price.ask) if binance_price else None,
+                    "last": float(binance_price.last) if binance_price else None,
+                    "volume_24h": float(binance_price.volume_24h) if binance_price else None,
+                } if binance_price else None,
+                "coinbase": {
+                    "bid": float(coinbase_price.bid) if coinbase_price else None,
+                    "ask": float(coinbase_price.ask) if coinbase_price else None,
+                    "last": float(coinbase_price.last) if coinbase_price else None,
+                    "volume_24h": float(coinbase_price.volume_24h) if coinbase_price else None,
+                } if coinbase_price else None,
+            },
+            "sources_configured": {
+                "binance": bool(settings.BINANCE_API_KEY),
+                "coinbase": bool(settings.COINBASE_API_KEY),
+            },
+        }
+    except Exception as e:
+        log.error("cex.prices.failed", error=str(e))
+        raise HTTPException(500, f"Failed to fetch CEX prices: {str(e)}")
+
+
+# ─── Fiat On/Off Ramp ────────────────────────────────────────────────────────
+
+@app.get("/fiat/quote", tags=["Fiat Ramp"])
+async def get_fiat_quote(
+    fiat_currency: str = Query(default="USD", description="Fiat currency code (USD, EUR, GBP)"),
+    crypto_currency: str = Query(default="SOL", description="Crypto to buy (SOL, USDC)"),
+    fiat_amount: float = Query(default=100.0, description="Fiat amount to spend"),
+    provider: str = Query(default="best", description="Provider: moonpay, transak, or best"),
+    _auth: bool = Depends(verify_api_key),
+):
+    """
+    Get fiat on-ramp quote from MoonPay or Transak.
+    Returns exchange rate, fees, and expected crypto amount.
+    
+    Enables real-world economy integration via fiat on/off ramps.
+    """
+    if not settings.ENABLE_FIAT_RAMP:
+        return {"enabled": False, "message": "Fiat ramp disabled in configuration"}
+    
+    from agent.core.cex_integration import fiat_client
+    from decimal import Decimal
+    
+    try:
+        quotes = []
+        
+        if provider in ("moonpay", "best") and settings.MOONPAY_API_KEY:
+            moonpay_quote = await fiat_client.get_moonpay_quote(
+                fiat_currency.upper(),
+                crypto_currency.upper(),
+                Decimal(str(fiat_amount))
+            )
+            if moonpay_quote:
+                quotes.append({
+                    "provider": moonpay_quote.provider,
+                    "fiat_currency": moonpay_quote.fiat_currency,
+                    "crypto_currency": moonpay_quote.crypto_currency,
+                    "fiat_amount": float(moonpay_quote.fiat_amount),
+                    "crypto_amount": float(moonpay_quote.crypto_amount),
+                    "exchange_rate": float(moonpay_quote.exchange_rate),
+                    "total_fee": float(moonpay_quote.total_fee),
+                    "fee_pct": float(moonpay_quote.fee_pct),
+                    "valid_until": moonpay_quote.valid_until,
+                })
+        
+        if provider in ("transak", "best") and settings.TRANSAK_API_KEY:
+            transak_quote = await fiat_client.get_transak_quote(
+                fiat_currency.upper(),
+                crypto_currency.upper(),
+                Decimal(str(fiat_amount))
+            )
+            if transak_quote:
+                quotes.append({
+                    "provider": transak_quote.provider,
+                    "fiat_currency": transak_quote.fiat_currency,
+                    "crypto_currency": transak_quote.crypto_currency,
+                    "fiat_amount": float(transak_quote.fiat_amount),
+                    "crypto_amount": float(transak_quote.crypto_amount),
+                    "exchange_rate": float(transak_quote.exchange_rate),
+                    "total_fee": float(transak_quote.total_fee),
+                    "fee_pct": float(transak_quote.fee_pct),
+                    "valid_until": transak_quote.valid_until,
+                })
+        
+        # Sort by best rate (most crypto for your fiat)
+        quotes.sort(key=lambda x: x["crypto_amount"], reverse=True)
+        
+        return {
+            "enabled": True,
+            "request": {
+                "fiat_currency": fiat_currency.upper(),
+                "crypto_currency": crypto_currency.upper(),
+                "fiat_amount": fiat_amount,
+            },
+            "quotes": quotes,
+            "best_provider": quotes[0]["provider"] if quotes else None,
+        }
+    except Exception as e:
+        log.error("fiat.quote.failed", error=str(e))
+        raise HTTPException(500, f"Failed to fetch fiat quote: {str(e)}")
+
+
+# ─── Social Trading & Leaderboard ─────────────────────────────────────────────
+
+@app.get("/real-world-economy", tags=["Real World Economy"])
+async def get_real_world_economy_data(_auth: bool = Depends(verify_api_key)):
+    """
+    Get real-world economy data including TradFi yields, tokenized RWA, and macro indicators.
+    
+    Connects DeFi yields to traditional economy for comprehensive
+    investment decision making.
+    """
+    from agent.core.real_world_economy import real_world_connector
+    
+    try:
+        data = await real_world_connector.get_real_world_yield_comparison()
+        return data
+    except Exception as e:
+        log.error("real_world_economy.failed", error=str(e))
+        raise HTTPException(500, f"Failed to fetch real-world economy data: {str(e)}")
+
+
+@app.get("/leaderboard", tags=["Social Trading"])
+async def get_leaderboard(
+    risk_profile: str = Query(default="all", description="Filter: all, conservative, balanced, aggressive"),
+    limit: int = Query(default=20, le=100),
+    session: AsyncSession = Depends(get_session),
+    _auth: bool = Depends(verify_api_key),
+):
+    """
+    Get leaderboard of top-performing vaults.
+    Supports social trading — users can view and copy successful strategies.
+    
+    Real-world use case of investment tracking and comparison.
+    """
+    from agent.db.models import StrategyPerformance
+    from sqlalchemy import desc
+    
+    try:
+        query = select(StrategyPerformance).where(StrategyPerformance.is_public == True)
+        
+        if risk_profile != "all":
+            query = query.where(StrategyPerformance.risk_profile == risk_profile.lower())
+        
+        query = query.order_by(desc(StrategyPerformance.rank_score)).limit(limit)
+        result = await session.execute(query)
+        rows = result.scalars().all()
+        
+        return {
+            "total": len(rows),
+            "filter": {"risk_profile": risk_profile},
+            "vaults": [
+                {
+                    "rank": i + 1,
+                    "vault_pubkey": r.vault_pubkey[:16] + "...",  # Partial for privacy
+                    "risk_profile": r.risk_profile,
+                    "total_return_pct": round(r.avg_return_30d or 0, 2),
+                    "sharpe_ratio": round(r.sharpe_ratio or 0, 2),
+                    "max_drawdown_pct": round(r.max_drawdown_pct or 0, 2),
+                    "win_rate_pct": round(r.win_rate_pct or 0, 1),
+                    "total_decisions": r.total_decisions,
+                    "rank_score": round(r.rank_score, 2),
+                }
+                for i, r in enumerate(rows)
+            ],
+        }
+    except Exception as e:
+        log.error("leaderboard.failed", error=str(e))
+        raise HTTPException(500, f"Failed to fetch leaderboard: {str(e)}")
+
+
+# ─── RWA Integration ─────────────────────────────────────────────────────────
+
+@app.get("/rwa/opportunities", tags=["Real World Assets"])
+async def get_rwa_opportunities(
+    asset_type: str = Query(default="all", description="Filter: all, treasury, stock, real_estate, credit, energy"),
+    risk_profile: str = Query(default="balanced", description="Risk profile: conservative, balanced, aggressive"),
+    _auth: bool = Depends(verify_api_key),
+):
+    """
+    Get Real World Assets (RWA) investment opportunities.
+    
+    Includes:
+    - Tokenized US Treasuries (Ondo, Backed)
+    - Tokenized stocks (Backed Finance)
+    - Real estate (RealT, Lofty)
+    - Private credit (Centrifuge, Maple)
+    - Energy/ESG projects (Powerledger)
+    
+    Connects crypto vaults to real-world economy assets.
+    """
+    if not settings.ENABLE_RWA:
+        return {"enabled": False, "message": "RWA integration disabled in configuration"}
+    
+    from agent.core.rwa_integration import rwa_integration
+    
+    try:
+        opportunities = await rwa_integration.get_all_rwa_opportunities()
+        
+        # Filter by asset type
+        if asset_type != "all":
+            filtered = {k: v for k, v in opportunities.items() if k == asset_type}
+            opportunities = filtered if filtered else opportunities
+        
+        # Calculate suitability scores
+        scored_opportunities = {}
+        for category, items in opportunities.items():
+            scored_items = []
+            for item in items:
+                score = rwa_integration.calculate_rwa_allocation_score(risk_profile, item)
+                item_dict = {
+                    "symbol": getattr(item, 'symbol', getattr(item, 'property_id', getattr(item, 'contract_id', 'N/A'))),
+                    "name": getattr(item, 'name', getattr(item, 'project_name', getattr(item, 'address', 'N/A'))),
+                    "asset_type": getattr(item, 'asset_type', getattr(item, 'property_type', getattr(item, 'project_type', category))),
+                    "yield_apy": float(getattr(item, 'yield_apy', getattr(item, 'rental_yield_apy', Decimal("0")))),
+                    "price_usd": float(getattr(item, 'price_usd', getattr(item, 'token_price_usd', getattr(item, 'total_value_usd', Decimal("0"))))),
+                    "issuer": getattr(item, 'issuer', getattr(item, 'platform', 'Unknown')),
+                    "suitability_score": round(score, 2),
+                    "recommendation": "Strong Buy" if score > 0.8 else "Buy" if score > 0.6 else "Hold" if score > 0.4 else "Avoid",
+                }
+                scored_items.append(item_dict)
+            scored_opportunities[category] = scored_items
+        
+        return {
+            "enabled": True,
+            "timestamp": int(time.time()),
+            "risk_profile": risk_profile,
+            "filter": asset_type,
+            "categories": scored_opportunities,
+            "summary": {
+                "total_opportunities": sum(len(v) for v in scored_opportunities.values()),
+                "categories": list(scored_opportunities.keys()),
+            }
+        }
+    except Exception as e:
+        log.error("rwa.opportunities.failed", error=str(e))
+        raise HTTPException(500, f"Failed to fetch RWA opportunities: {str(e)}")
+
+
+@app.get("/rwa/treasuries", tags=["Real World Assets"])
+async def get_tokenized_treasuries(_auth: bool = Depends(verify_api_key)):
+    """
+    Get tokenized US Treasury yields from Ondo Finance and other providers.
+    
+    Government bond integration for conservative allocation.
+    """
+    if not settings.ENABLE_RWA:
+        return {"enabled": False, "message": "RWA integration disabled"}
+    
+    from agent.core.rwa_integration import rwa_integration
+    
+    try:
+        treasuries = await rwa_integration.fetch_tokenized_treasuries()
+        return {
+            "enabled": True,
+            "timestamp": int(time.time()),
+            "treasuries": [
+                {
+                    "symbol": t.symbol,
+                    "name": t.name,
+                    "price_usd": float(t.price_usd),
+                    "yield_apy": float(t.yield_apy),
+                    "issuer": t.issuer,
+                    "token_address": t.token_address,
+                    "collateral_ratio": float(t.collateral_ratio) if t.collateral_ratio else None,
+                    "metadata": t.metadata,
+                }
+                for t in treasuries
+            ],
+        }
+    except Exception as e:
+        log.error("rwa.treasuries.failed", error=str(e))
+        raise HTTPException(500, f"Failed to fetch treasuries: {str(e)}")
+
+
+@app.get("/rwa/real-estate", tags=["Real World Assets"])
+async def get_tokenized_real_estate(
+    min_yield: float = Query(default=0, description="Minimum rental yield %"),
+    max_risk: int = Query(default=10, description="Maximum risk score (1-10)"),
+    _auth: bool = Depends(verify_api_key),
+):
+    """
+    Get tokenized real estate properties from RealT and other platforms.
+    
+    Real estate investment integration.
+    """
+    if not settings.ENABLE_RWA:
+        return {"enabled": False, "message": "RWA integration disabled"}
+    
+    from agent.core.rwa_integration import rwa_integration
+    
+    try:
+        properties = await rwa_integration.fetch_real_estate()
+        
+        # Filter by criteria
+        filtered = [
+            p for p in properties
+            if float(p.rental_yield_apy) >= min_yield and p.risk_score <= max_risk
+        ]
+        
+        return {
+            "enabled": True,
+            "timestamp": int(time.time()),
+            "filters": {"min_yield": min_yield, "max_risk": max_risk},
+            "total": len(filtered),
+            "properties": [
+                {
+                    "property_id": p.property_id,
+                    "address": p.address,
+                    "city": p.city,
+                    "country": p.country,
+                    "type": p.property_type,
+                    "total_value_usd": float(p.total_value_usd),
+                    "token_price_usd": float(p.token_price_usd),
+                    "rental_yield_apy": float(p.rental_yield_apy),
+                    "appreciation_5yr": float(p.appreciation_5yr),
+                    "occupancy_rate": float(p.occupancy_rate),
+                    "tokens_available": p.tokens_available,
+                    "risk_score": p.risk_score,
+                    "platform": p.platform,
+                }
+                for p in filtered
+            ],
+        }
+    except Exception as e:
+        log.error("rwa.real_estate.failed", error=str(e))
+        raise HTTPException(500, f"Failed to fetch real estate: {str(e)}")
+
+
+@app.get("/rwa/energy", tags=["Real World Assets"])
+async def get_energy_projects(
+    min_esg: int = Query(default=0, description="Minimum ESG score (0-10)"),
+    _auth: bool = Depends(verify_api_key),
+):
+    """
+    Get energy/ESG investment opportunities (solar, wind, battery storage).
+    
+    ESG and energy sector integration.
+    """
+    if not settings.ENABLE_RWA:
+        return {"enabled": False, "message": "RWA integration disabled"}
+    
+    from agent.core.rwa_integration import rwa_integration
+    
+    try:
+        projects = await rwa_integration.fetch_energy_projects()
+        
+        # Filter by ESG score
+        filtered = [p for p in projects if p.esg_score >= min_esg]
+        
+        return {
+            "enabled": True,
+            "timestamp": int(time.time()),
+            "filter": {"min_esg_score": min_esg},
+            "total": len(filtered),
+            "projects": [
+                {
+                    "contract_id": p.contract_id,
+                    "project_name": p.project_name,
+                    "type": p.project_type,
+                    "location": p.location,
+                    "capacity_mw": float(p.capacity_mw),
+                    "energy_price_mwh": float(p.energy_price_per_mwh),
+                    "ppa_years": p.ppa_duration_years,
+                    "yield_apy": float(p.yield_apy),
+                    "esg_score": p.esg_score,
+                    "carbon_offset_tons": float(p.carbon_offset_tons),
+                    "platform": p.platform,
+                }
+                for p in filtered
+            ],
+        }
+    except Exception as e:
+        log.error("rwa.energy.failed", error=str(e))
+        raise HTTPException(500, f"Failed to fetch energy projects: {str(e)}")
+
+
+# ─── TradFi Integration ──────────────────────────────────────────────────────
+
+@app.get("/tradfi/yields", tags=["Traditional Finance"])
+async def get_tradfi_yields(_auth: bool = Depends(verify_api_key)):
+    """
+    Get traditional finance yield opportunities (savings, CDs, Treasuries).
+    
+    TradFi yield comparison for investment decisions.
+    """
+    if not settings.ENABLE_TRADFI:
+        return {"enabled": False, "message": "TradFi integration disabled"}
+    
+    from agent.core.tradfi_integration import tradfi_integration
+    
+    try:
+        yields = await tradfi_integration.get_tradfi_yield_opportunities()
+        return {
+            "enabled": True,
+            "timestamp": int(time.time()),
+            "yields": [
+                {
+                    "instrument": y.instrument,
+                    "provider": y.provider,
+                    "yield_apy": float(y.yield_apy),
+                    "minimum_deposit": float(y.minimum_deposit),
+                    "term_months": y.term_months,
+                    "fdic_insured": y.fdic_insured,
+                    "liquidity": y.liquidity,
+                    "risk_level": y.risk_level,
+                }
+                for y in yields
+            ],
+        }
+    except Exception as e:
+        log.error("tradfi.yields.failed", error=str(e))
+        raise HTTPException(500, f"Failed to fetch TradFi yields: {str(e)}")
+
+
+@app.get("/tradfi/comparison", tags=["Traditional Finance"])
+async def compare_defi_to_tradfi(
+    defi_apy: float = Query(default=0, description="Current DeFi APY to compare"),
+    risk_profile: str = Query(default="balanced", description="Risk profile for recommendation"),
+    _auth: bool = Depends(verify_api_key),
+):
+    """
+    Compare DeFi yield to TradFi alternatives with risk-adjusted recommendation.
+    
+    Real-world economy yield comparison.
+    """
+    if not settings.ENABLE_TRADFI:
+        return {"enabled": False, "message": "TradFi integration disabled"}
+    
+    from agent.core.tradfi_integration import tradfi_integration
+    from decimal import Decimal
+    
+    try:
+        comparison = tradfi_integration.compare_yield_to_defi(
+            Decimal(str(defi_apy)),
+            risk_profile
+        )
+        return {
+            "enabled": True,
+            "comparison": comparison,
+            "recommendation": comparison["recommendation"],
+            "reasoning": comparison["reason"],
+        }
+    except Exception as e:
+        log.error("tradfi.comparison.failed", error=str(e))
+        raise HTTPException(500, f"Failed to compare yields: {str(e)}")
+
+
+@app.post("/tradfi/plaid/link", tags=["Traditional Finance"])
+async def create_plaid_link_token(
+    client_user_id: str = Query(..., description="Unique user ID for Plaid"),
+    _auth: bool = Depends(verify_api_key),
+):
+    """
+    Create Plaid Link token for secure bank account connection.
+    
+    Bank account integration for fiat on/off ramps.
+    """
+    if not settings.ENABLE_TRADFI:
+        return {"enabled": False, "message": "TradFi integration disabled"}
+    
+    from agent.core.tradfi_integration import tradfi_integration
+    
+    try:
+        result = await tradfi_integration.plaid_create_link_token(client_user_id)
+        return result
+    except Exception as e:
+        log.error("tradfi.plaid.failed", error=str(e))
+        raise HTTPException(500, f"Failed to create Plaid link: {str(e)}")
+
+
+@app.get("/tradfi/brokerage/positions", tags=["Traditional Finance"])
+async def get_brokerage_positions(
+    brokerage: str = Query(default="alpaca", description="Brokerage: alpaca, ibkr"),
+    _auth: bool = Depends(verify_api_key),
+):
+    """
+    Get stock positions from linked brokerage (Alpaca, Interactive Brokers).
+    
+    Traditional brokerage integration.
+    """
+    if not settings.ENABLE_TRADFI:
+        return {"enabled": False, "message": "TradFi integration disabled"}
+    
+    from agent.core.tradfi_integration import tradfi_integration
+    
+    try:
+        if brokerage == "alpaca":
+            positions = await tradfi_integration.alpaca_get_positions()
+            return {
+                "enabled": True,
+                "brokerage": "Alpaca",
+                "positions": [
+                    {
+                        "symbol": p.symbol,
+                        "name": p.name,
+                        "asset_type": p.asset_type,
+                        "quantity": float(p.quantity),
+                        "average_cost": float(p.average_cost),
+                        "current_price": float(p.current_price),
+                        "market_value": float(p.market_value),
+                        "unrealized_pnl": float(p.unrealized_pnl),
+                        "unrealized_pnl_pct": float(p.unrealized_pnl_pct),
+                    }
+                    for p in positions
+                ],
+            }
+        else:
+            return {"enabled": True, "brokerage": brokerage, "positions": [], "message": "Integration pending"}
+    except Exception as e:
+        log.error("tradfi.brokerage.failed", error=str(e))
+        raise HTTPException(500, f"Failed to fetch brokerage positions: {str(e)}")
+
+
+# --- paper trading & backtesting ---
+
+_paper_trading_instances: Dict[str, Any] = {}
+
+@app.post("/backtest/run", tags=["Backtesting"])
+async def run_backtest(
+    days: int = Query(default=30, description="Backtest period in days", ge=7, le=365),
+    risk_profile: str = Query(default="balanced", description="Risk profile to test"),
+    initial_deposit: float = Query(default=100.0, description="Initial deposit in SOL"),
+    _auth: bool = Depends(verify_api_key),
+):
+    """
+    Run a backtest simulation on historical data.
+    Tests strategy performance without risking real funds.
+    
+    Validate strategies before live deployment.
+    """
+    from agent.core.backtesting import BacktestEngine
+    
+    try:
+        engine = BacktestEngine(
+            initial_deposit_sol=initial_deposit,
+            risk_profile=risk_profile,
+        )
+        result = engine.run_backtest(days=days)
+        
+        return {
+            "status": "completed",
+            "backtest_id": f"bt_{int(time.time())}",
+            "parameters": {
+                "days": days,
+                "risk_profile": risk_profile,
+                "initial_deposit_sol": initial_deposit,
+            },
+            "results": {
+                "total_return_pct": round(result.total_return_pct, 2),
+                "annualized_return_pct": round(result.annualized_return_pct, 2),
+                "sharpe_ratio": round(result.sharpe_ratio, 2),
+                "max_drawdown_pct": round(result.max_drawdown_pct, 2),
+                "volatility_annualized": round(result.volatility_annualized, 2),
+                "num_trades": result.num_trades,
+                "total_fees_sol": round(result.total_fees_sol, 6),
+                "var_95": round(result.var_95, 2),
+                "cvar_95": round(result.cvar_95, 2),
+                "final_value_sol": round(result.final_value_sol, 4),
+            },
+            "period": {
+                "start": result.start_date.isoformat(),
+                "end": result.end_date.isoformat(),
+            },
+        }
+    except Exception as e:
+        log.error("backtest.failed", error=str(e))
+        raise HTTPException(500, f"Backtest failed: {str(e)}")
+
+
+@app.post("/backtest/compare", tags=["Backtesting"])
+async def compare_strategies(
+    days: int = Query(default=30, description="Backtest period in days"),
+    profiles: List[str] = Query(default=["conservative", "balanced", "aggressive"]),
+    _auth: bool = Depends(verify_api_key),
+):
+    """
+    Compare multiple risk profiles via backtesting.
+    Helps users select optimal strategy for their goals.
+    
+    Data-driven strategy selection.
+    """
+    from agent.core.backtesting import run_strategy_comparison
+    
+    try:
+        results = run_strategy_comparison(days=days, profiles=profiles)
+        
+        return {
+            "status": "completed",
+            "comparison_id": f"cmp_{int(time.time())}",
+            "parameters": {"days": days, "profiles": profiles},
+            "results": {
+                profile: {
+                    "total_return_pct": round(r.total_return_pct, 2),
+                    "sharpe_ratio": round(r.sharpe_ratio, 2),
+                    "max_drawdown_pct": round(r.max_drawdown_pct, 2),
+                    "volatility_annualized": round(r.volatility_annualized, 2),
+                    "num_trades": r.num_trades,
+                }
+                for profile, r in results.items()
+            },
+            "recommendation": max(
+                results.items(),
+                key=lambda x: x[1].sharpe_ratio  # Best risk-adjusted return
+            )[0],
+        }
+    except Exception as e:
+        log.error("backtest.compare_failed", error=str(e))
+        raise HTTPException(500, f"Strategy comparison failed: {str(e)}")
+
+
+@app.post("/paper-trading/start", tags=["Paper Trading"])
+async def start_paper_trading(
+    duration_days: int = Query(default=7, description="Paper trading duration", ge=1, le=30),
+    initial_deposit: float = Query(default=100.0, description="Initial deposit in SOL"),
+    risk_profile: str = Query(default="balanced", description="Risk profile"),
+    _auth: bool = Depends(verify_api_key),
+):
+    """
+    Start paper trading mode for live testing without real funds.
+    Uses real market data but simulates all transactions.
+    
+    Test strategies in live environment without risk.
+    """
+    from agent.core.backtesting import PaperTradingMode
+    import uuid
+    
+    session_id = str(uuid.uuid4())[:8]
+    
+    try:
+        paper_trader = PaperTradingMode(initial_deposit_sol=initial_deposit)
+        _paper_trading_instances[session_id] = paper_trader
+        
+        # Start in background
+        asyncio.create_task(paper_trader.start(duration_days=duration_days))
+        
+        return {
+            "status": "started",
+            "session_id": session_id,
+            "risk_profile": risk_profile,
+            "initial_deposit_sol": initial_deposit,
+            "duration_days": duration_days,
+            "message": f"Paper trading started. Check /paper-trading/{session_id}/status for updates.",
+        }
+    except Exception as e:
+        log.error("paper_trading.start_failed", error=str(e))
+        raise HTTPException(500, f"Failed to start paper trading: {str(e)}")
+
+
+@app.get("/paper-trading/{session_id}/status", tags=["Paper Trading"])
+async def get_paper_trading_status(
+    session_id: str,
+    _auth: bool = Depends(verify_api_key),
+):
+    """Get status of running paper trading session."""
+    if session_id not in _paper_trading_instances:
+        raise HTTPException(404, "Paper trading session not found")
+    
+    paper_trader = _paper_trading_instances[session_id]
+    return paper_trader.get_status()
+
+
+@app.get("/paper-trading/{session_id}/results", tags=["Paper Trading"])
+async def get_paper_trading_results(
+    session_id: str,
+    _auth: bool = Depends(verify_api_key),
+):
+    """Get final results of completed paper trading session."""
+    if session_id not in _paper_trading_instances:
+        raise HTTPException(404, "Paper trading session not found")
+    
+    paper_trader = _paper_trading_instances[session_id]
+    
+    if not paper_trader.results:
+        return {"status": "running", "message": "Paper trading still in progress"}
+    
+    result = paper_trader.results
+    return {
+        "status": "completed",
+        "results": {
+            "total_return_pct": round(result.total_return_pct, 2),
+            "final_value_sol": round(result.final_value_sol, 4),
+            "sharpe_ratio": round(result.sharpe_ratio, 2),
+            "max_drawdown_pct": round(result.max_drawdown_pct, 2),
+            "num_trades": result.num_trades,
+            "period": {
+                "start": result.start_date.isoformat(),
+                "end": result.end_date.isoformat(),
+            },
+        },
+    }
+
+
+@app.delete("/paper-trading/{session_id}", tags=["Paper Trading"])
+async def stop_paper_trading(
+    session_id: str,
+    _auth: bool = Depends(verify_api_key),
+):
+    """Stop and clean up a paper trading session."""
+    if session_id not in _paper_trading_instances:
+        raise HTTPException(404, "Paper trading session not found")
+    
+    paper_trader = _paper_trading_instances[session_id]
+    paper_trader.is_running = False
+    del _paper_trading_instances[session_id]
+    
+    return {"status": "stopped", "session_id": session_id}
+
+
+# ─── NLP Sentiment API ──────────────────────────────────────────────────────
+
+@app.get("/sentiment/current", tags=["NLP Sentiment"])
+async def get_current_sentiment(_auth: bool = Depends(verify_api_key)):
+    """
+    Get current market sentiment from social media and news.
+    
+    Process unstructured data (Twitter, news, Reddit).
+    """
+    from agent.core.nlp_sentiment import fetch_sentiment_features
+    
+    try:
+        sentiment = await fetch_sentiment_features()
+        return {
+            "timestamp": int(time.time()),
+            "sentiment": sentiment,
+            "interpretation": {
+                "twitter": "Bullish" if sentiment.get("twitter_sol_sentiment", 0) > 0.3 else "Bearish" if sentiment.get("twitter_sol_sentiment", 0) < -0.3 else "Neutral",
+                "news": "Positive" if sentiment.get("news_sentiment", 0) > 0.3 else "Negative" if sentiment.get("news_sentiment", 0) < -0.3 else "Neutral",
+                "overall_social_fear_greed": sentiment.get("fear_greed_social", 50),
+            },
+        }
+    except Exception as e:
+        log.error("sentiment.fetch_failed", error=str(e))
+        raise HTTPException(500, f"Failed to fetch sentiment: {str(e)}")
+
+
+# ─── ML Model Insights ──────────────────────────────────────────────────────
+
+@app.get("/ml/insights", tags=["ML Model"])
+async def get_ml_insights(_auth: bool = Depends(verify_api_key)):
+    """
+    Get insights from the production ML model including feature importance.
+    
+    Explainable AI for transparency.
+    """
+    from agent.core.ml_model_v2 import get_predictor
+    
+    try:
+        predictor = get_predictor()
+        importance = predictor.get_feature_importance()
+        
+        # Sort by importance
+        sorted_features = sorted(
+            importance.items(),
+            key=lambda x: x[1],
+            reverse=True
+        )[:20]  # Top 20 features
+        
+        return {
+            "model_version": "v2.0_production",
+            "architecture": "LSTM-Transformer Ensemble",
+            "ensemble_size": 3,
+            "top_features": [
+                {"feature": f, "importance": round(i, 4)}
+                for f, i in sorted_features
+            ],
+            "feature_count": len(predictor.FEATURE_COLS),
+            "device": predictor.device,
+        }
+    except Exception as e:
+        log.error("ml.insights_failed", error=str(e))
+        raise HTTPException(500, f"Failed to get ML insights: {str(e)}")
+
+
+# ─── Backtest API ───────────────────────────────────────────────────────────
+
+@app.post("/backtest", tags=["Backtest"])
+@limiter.limit("5/minute")
+async def run_backtest(
+    request: Request,
+    days: int = Query(default=30, ge=7, le=180, description="Backtest window in days"),
+    initial_deposit_sol: float = Query(default=100.0, ge=0.1, le=100_000.0),
+    risk_profile: str = Query(default="balanced", pattern="^(conservative|balanced|aggressive)$"),
+    decision_interval_hours: int = Query(default=1, ge=1, le=24),
+    _auth: bool = Depends(verify_api_key),
+):
+    """
+    Run a historical backtest of the KaoVault AI strategy.
+
+    Simulates AI decisions on synthetic/historical yield data without
+    executing any real transactions.
+
+    Returns full performance metrics: return, Sharpe, drawdown, VaR,
+    equity curve sample, and allocation history.
+    """
+    from agent.core.backtesting import BacktestEngine
+
+    try:
+        engine = BacktestEngine(
+            initial_deposit_sol=initial_deposit_sol,
+            risk_profile=risk_profile,
+            decision_interval_hours=decision_interval_hours,
+        )
+
+        # BacktestEngine.run_backtest is CPU-bound (pandas + numpy loops)
+        loop = asyncio.get_event_loop()
+        result = await loop.run_in_executor(None, engine.run_backtest, days)
+
+        # Equity curve: downsample to at most 200 points to keep response lean
+        equity = result.equity_curve
+        step = max(1, len(equity) // 200)
+        equity_sample = [
+            {"t": ts.isoformat(), "v": round(val, 6)}
+            for ts, val in equity[::step]
+        ]
+
+        # Allocation history: last 50 entries
+        alloc_sample = result.allocation_history[-50:]
+
+        return {
+            "params": {
+                "days": days,
+                "initial_deposit_sol": initial_deposit_sol,
+                "risk_profile": risk_profile,
+                "decision_interval_hours": decision_interval_hours,
+            },
+            "metrics": {
+                "total_return_pct":       round(result.total_return_pct, 4),
+                "annualized_return_pct":  round(result.annualized_return_pct, 4),
+                "sharpe_ratio":           round(result.sharpe_ratio, 4),
+                "max_drawdown_pct":       round(result.max_drawdown_pct, 4),
+                "volatility_annualized":  round(result.volatility_annualized, 4),
+                "var_95":                 round(result.var_95, 4),
+                "cvar_95":                round(result.cvar_95, 4),
+                "win_rate_pct":           round(result.win_rate_pct, 2),
+                "num_trades":             result.num_trades,
+                "avg_trade_duration_hours": round(result.avg_trade_duration_hours, 2),
+                "total_fees_sol":         round(result.total_fees_sol, 6),
+                "initial_deposit_sol":    round(result.initial_deposit_sol, 4),
+                "final_value_sol":        round(result.final_value_sol, 4),
+            },
+            "period": {
+                "start": result.start_date.isoformat(),
+                "end":   result.end_date.isoformat(),
+            },
+            "equity_curve":       equity_sample,
+            "allocation_history": alloc_sample,
+        }
+    except Exception as e:
+        log.error("backtest.failed", error=str(e))
+        raise HTTPException(500, f"Backtest failed: {str(e)}")
+
+
+@app.get("/backtest/compare", tags=["Backtest"])
+@limiter.limit("5/minute")
+async def compare_risk_profiles(
+    request: Request,
+    days: int = Query(default=30, ge=7, le=90),
+    initial_deposit_sol: float = Query(default=100.0, ge=0.1, le=100_000.0),
+    _auth: bool = Depends(verify_api_key),
+):
+    """
+    Run three backtests (conservative / balanced / aggressive) in parallel
+    and return a side-by-side comparison for all risk profiles.
+    """
+    from agent.core.backtesting import BacktestEngine
+
+    async def _run(profile: str):
+        engine = BacktestEngine(
+            initial_deposit_sol=initial_deposit_sol,
+            risk_profile=profile,
+            decision_interval_hours=1,
+        )
+        loop = asyncio.get_event_loop()
+        result = await loop.run_in_executor(None, engine.run_backtest, days)
+        return profile, result
+
+    try:
+        results = await asyncio.gather(
+            _run("conservative"),
+            _run("balanced"),
+            _run("aggressive"),
+        )
+
+        comparison = {}
+        for profile, result in results:
+            comparison[profile] = {
+                "total_return_pct":      round(result.total_return_pct, 4),
+                "annualized_return_pct": round(result.annualized_return_pct, 4),
+                "sharpe_ratio":          round(result.sharpe_ratio, 4),
+                "max_drawdown_pct":      round(result.max_drawdown_pct, 4),
+                "var_95":                round(result.var_95, 4),
+                "final_value_sol":       round(result.final_value_sol, 4),
+                "win_rate_pct":          round(result.win_rate_pct, 2),
+            }
+
+        return {
+            "params": {"days": days, "initial_deposit_sol": initial_deposit_sol},
+            "comparison": comparison,
+        }
+    except Exception as e:
+        log.error("backtest.compare_failed", error=str(e))
+        raise HTTPException(500, f"Comparison failed: {str(e)}")
 
 
 if __name__ == "__main__":

@@ -45,6 +45,28 @@ KaoVault is a production-grade AI-driven DeFi protocol built on Solana. Users de
 - **CPI Whitelist** — Only Jupiter, Marinade, marginfi, Kamino program IDs accepted
 - **Pyth Oracle** — SOL/USD price validated on-chain with address + staleness checks
 
+### Real-World Economy Integration (TZ Point 7)
+- **RWA (Real World Assets)** — Tokenized US Treasuries, real estate, private credit, energy projects
+  - Ondo Finance (OUSG) — Tokenized government bonds
+  - RealT — Tokenized real estate with rental yields
+  - Centrifuge/Maple — Private credit and institutional lending
+  - Powerledger — Renewable energy and carbon offset projects
+- **TradFi Integration** — Traditional finance connectivity
+  - Plaid — Secure bank account linking for fiat on/off ramps
+  - Alpaca Markets — Stock trading and brokerage integration
+  - High-yield savings comparison (Marcus, Ally, Wealthfront)
+  - Treasury yield benchmarking
+- **ESG Investment** — Environmental, Social, Governance scoring for energy projects
+
+### Enterprise Security (TZ Point 5)
+- **HSM Integration** — Hardware Security Module support for agent key management
+  - HashiCorp Vault — Transit secrets engine with Ed25519 signing
+  - AWS KMS — Cloud key management (with ECDSA adapter)
+  - Google Cloud KMS — Enterprise key management
+  - Azure Key Vault — Microsoft cloud HSM
+  - Private keys never touch disk — all signing happens inside HSM
+- **File Fallback** — Development mode with local keypair (not for production)
+
 ### AI & Analytics
 - **MPT Optimization** — Modern Portfolio Theory across staking/lending/trading
 - **ML Pipeline** — HistGradientBoosting trained on real market data, auto-retrains every 6h
@@ -228,7 +250,33 @@ Tests cover: agent registration, **treasury initialization**, vault creation wit
 
 ## Changelog
 
-### v1.1.0 (Current)
+### v1.2.0 (Current)
+- ✅ **RWA Integration (TZ Point 7)** — Real World Assets module
+  - Tokenized treasuries (Ondo Finance integration)
+  - Real estate tokens (RealT integration)
+  - Private credit (Centrifuge/Maple)
+  - Energy/ESG projects (Powerledger)
+  - Suitability scoring based on risk profile
+- ✅ **TradFi Integration (TZ Point 7)** — Traditional finance connectivity
+  - Plaid bank account linking
+  - Alpaca Markets brokerage integration
+  - High-yield savings comparison
+  - Treasury yield benchmarking
+  - DeFi vs TradFi yield comparison engine
+- ✅ **HSM Security (TZ Point 5)** — Enterprise-grade key management
+  - HashiCorp Vault Ed25519 signing
+  - AWS KMS support
+  - GCP KMS support
+  - Azure Key Vault support
+  - Private keys never leave HSM
+- ✅ **RWA Dashboard UI** — New "Real World Assets" tab in dashboard
+  - Treasury products display
+  - Real estate property listings
+  - Energy/ESG project explorer
+  - TradFi yield comparison
+  - Risk-adjusted recommendations
+
+### v1.1.0
 - ✅ Added protocol treasury (PDA-based fee collection)
 - ✅ Added performance fee mechanism (10% default, 30% max)
 - ✅ Added auto-compound (enabled by default)

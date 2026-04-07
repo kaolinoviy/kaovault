@@ -5,9 +5,9 @@ export function getConnection(): Connection {
   return new Connection(SOLANA_RPC, "confirmed");
 }
 
-export function getVaultPda(ownerPubkey: PublicKey): [PublicKey, number] {
+export function getVaultPda(ownerPubkey: PublicKey, vaultIndex: number = 0): [PublicKey, number] {
   return PublicKey.findProgramAddressSync(
-    [Buffer.from(VAULT_SEED), ownerPubkey.toBuffer()],
+    [Buffer.from(VAULT_SEED), ownerPubkey.toBuffer(), Buffer.from([vaultIndex])],
     new PublicKey(PROGRAM_ID)
   );
 }
@@ -52,21 +52,17 @@ export function calcPnlPercent(current: number, deposited: number): number {
   return ((current - deposited) / deposited) * 100;
 }
 
-/**
- * F-2 FIX: Parse Anchor-serialized RiskProfile enum into a clean display string.
- * Handles formats like "Conservative", "{Conservative}", "RiskProfile.Conservative", etc.
- */
+// f-2 fix: parse anchor-serialized riskprofile enum into a clean display string
+// handles formats like "conservative", "{conservative}", "riskprofile.conservative", etc.
 export function parseRiskProfile(raw: string): string {
   const cleaned = raw.replace(/[{}]/g, "").replace("RiskProfile.", "").trim();
   const valid = ["Conservative", "Balanced", "Aggressive"];
   return valid.find((v) => v.toLowerCase() === cleaned.toLowerCase()) || cleaned;
 }
 
-/**
- * Compute Anchor instruction discriminator.
- * Equivalent to sha256("global:<instruction_name>")[0..8].
- * Replaces BorshInstructionCoder.instructionDiscriminator (removed in anchor 0.30+).
- */
+// compute anchor instruction discriminator
+// equivalent to sha256("global:<instruction_name>")[0..8]
+// replaces borshinstructioncoder.instructiondiscriminator (removed in anchor 0.30+)
 export async function getInstructionDiscriminator(name: string): Promise<Buffer> {
   const msgBuffer = new TextEncoder().encode(`global:${name}`);
   const hashBuffer = await crypto.subtle.digest("SHA-256", msgBuffer.buffer as ArrayBuffer);

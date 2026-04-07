@@ -30,16 +30,30 @@ export default function CreateVaultModal({ onClose, onSuccess }: Props) {
 
     try {
       const programId = new PublicKey(PROGRAM_ID);
-      const [vaultPda] = getVaultPda(publicKey);
       const [agentPda] = getAgentPda();
 
+      // find the next available vault index (0, 1, or 2) by checking which pdas exist
+      let vaultIndex = 0;
+      for (let i = 0; i < 3; i++) {
+        const [candidatePda] = getVaultPda(publicKey, i);
+        const info = await connection.getAccountInfo(candidatePda);
+        if (!info) {
+          vaultIndex = i;
+          break;
+        }
+        if (i === 2) throw new Error("Maximum 3 vaults reached for this wallet");
+      }
+
+      const [vaultPda] = getVaultPda(publicKey, vaultIndex);
       const discriminator = await getInstructionDiscriminator("initialize_vault");
       const profileIndex = RISK_PROFILES.findIndex((p) => p.id === selectedProfile);
       const riskProfileBuf = Buffer.alloc(1);
       riskProfileBuf.writeUInt8(profileIndex);
       const drawdownBuf = Buffer.alloc(2);
       drawdownBuf.writeUInt16LE(drawdownBps);
-      const data = Buffer.concat([discriminator, riskProfileBuf, drawdownBuf]);
+      const vaultIndexBuf = Buffer.alloc(1);
+      vaultIndexBuf.writeUInt8(vaultIndex);
+      const data = Buffer.concat([discriminator, riskProfileBuf, drawdownBuf, vaultIndexBuf]);
 
       const { blockhash } = await connection.getLatestBlockhash();
       const tx = new Transaction({ recentBlockhash: blockhash, feePayer: publicKey });

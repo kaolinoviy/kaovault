@@ -2,41 +2,25 @@
 
 import { useEffect, useState } from "react";
 import { useWallet } from "@solana/wallet-adapter-react";
+import { motion } from "framer-motion";
 import Navbar from "@/components/Navbar";
 import { api, GlobalStats, ActivityEvent, BenchmarkData } from "@/lib/api";
-import { PROGRAM_ID, SOLANA_CLUSTER, LAMPORTS_PER_SOL, getNetworkLabel } from "@/lib/constants";
+import { PROGRAM_ID, SOLANA_CLUSTER, getNetworkLabel } from "@/lib/constants";
 import { explorerUrl, formatSol } from "@/lib/solana";
 import {
   ExternalLink, Activity, Shield, CheckCircle2, Loader2, AlertCircle,
   Download, Filter, RefreshCw, ArrowUpRight, ArrowDownRight,
-  TrendingUp, Brain, Zap, BarChart3
+  TrendingUp, Brain, Zap, BarChart3, Terminal, Cpu, Globe, Database
 } from "lucide-react";
+import { TerminalPrompt, KaomojiStatus, TerminalCard, CommandButton } from "@/components/ui/Terminal";
 
-const EVENT_ICONS: Record<string, any> = {
-  rebalance: RefreshCw,
-  decision: Brain,
-  deposit: ArrowDownRight,
-  withdraw: ArrowUpRight,
-  compound: TrendingUp,
-  fee: BarChart3,
-};
-
-const EVENT_COLORS: Record<string, string> = {
-  rebalance: "#9945ff",
-  decision: "#6366f1",
-  deposit: "#14f195",
-  withdraw: "#f97316",
-  compound: "#22d3ee",
-  fee: "#eab308",
-};
-
-const EVENT_LABELS: Record<string, string> = {
-  rebalance: "Rebalance",
-  decision: "AI Decision",
-  deposit: "Deposit",
-  withdraw: "Withdrawal",
-  compound: "Auto-Compound",
-  fee: "Fee Collected",
+const EVENT_CONFIG: Record<string, { icon: any; color: string; label: string; kaomoji: string }> = {
+  rebalance: { icon: RefreshCw, color: "hsl(258,89%,66%)",  label: "REBALANCE",   kaomoji: "( ⌐■_■ )" },
+  decision:  { icon: Brain,       color: "hsl(148,76%,42%)", label: "AI_DECISION", kaomoji: "(｡•̀ᴗ-)" },
+  deposit:   { icon: ArrowDownRight, color: "hsl(148,76%,42%)", label: "DEPOSIT", kaomoji: "( ´• ω •`)" },
+  withdraw:  { icon: ArrowUpRight,   color: "hsl(22,90%,55%)",  label: "WITHDRAW", kaomoji: "(ಠ_ಠ)" },
+  compound:  { icon: TrendingUp,     color: "hsl(185,80%,52%)", label: "COMPOUND", kaomoji: "ヽ(＾Д＾)ﾉ" },
+  fee:       { icon: BarChart3,      color: "hsl(45,90%,55%)",  label: "FEE",      kaomoji: "( ⌐■_■ )" },
 };
 
 export default function ActivityPage() {
@@ -74,7 +58,7 @@ export default function ActivityPage() {
         const result = await api.getActivity(vaultData.pubkey, 100, 0, filter);
         setEvents(result.events);
       } catch {
-        // Vault may not exist yet
+        // vault may not exist yet
       }
     };
     loadActivity();
@@ -97,90 +81,118 @@ export default function ActivityPage() {
   };
 
   return (
-    <div className="min-h-screen bg-background">
+    <div className="min-h-screen bg-[hsl(var(--bg-deep))] font-terminal">
       <Navbar />
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
-        <div className="flex items-center justify-between mb-2">
-          <h1 className="text-2xl font-bold">Protocol Activity</h1>
+        {/* Header */}
+        <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between mb-2 gap-4">
+          <div>
+            <div className="flex items-center gap-3 mb-2">
+              <TerminalPrompt path="~/activity" className="text-xs">logs --stream</TerminalPrompt>
+              <KaomojiStatus mood="neutral" size="sm" />
+            </div>
+            <h1 className="font-display text-2xl font-bold">Protocol Activity</h1>
+          </div>
           {connected && (
-            <button
-              onClick={handleExportCsv}
-              className="flex items-center gap-2 px-4 py-2 bg-[#9945ff]/20 text-[#9945ff] rounded-xl hover:bg-[#9945ff]/30 transition-all text-sm font-medium"
-            >
+            <CommandButton variant="secondary" onClick={handleExportCsv}>
               <Download className="w-4 h-4" />
-              Export CSV
-            </button>
+              <span>Export CSV</span>
+            </CommandButton>
           )}
         </div>
-        <p className="text-sm text-muted-foreground mb-6">Real-time protocol analytics & activity feed</p>
+        <p className="text-sm text-[hsl(var(--muted-foreground))] mb-6 font-terminal">
+          Real-time protocol analytics & activity stream
+        </p>
 
         {/* Tabs */}
-        <div className="flex gap-1 bg-card border border-border rounded-xl p-1 mb-6 w-fit">
-          {(["history", "benchmarks", "protocol"] as const).map((tab) => (
+        <div className="flex gap-0 mb-6 border border-[hsla(148,100%,66%,0.16)] w-fit overflow-x-auto">
+          {([
+            { id: "history",    label: "logs",       icon: Terminal },
+            { id: "benchmarks", label: "benchmarks", icon: BarChart3 },
+            { id: "protocol",   label: "system",     icon: Cpu },
+          ] as const).map(({ id, label, icon: Icon }) => (
             <button
-              key={tab}
-              onClick={() => setActiveTab(tab)}
-              className={`px-4 py-2 rounded-lg text-sm font-medium transition-all capitalize ${
-                activeTab === tab
-                  ? "bg-[#9945ff] text-white shadow-lg shadow-[#9945ff]/25"
-                  : "text-muted-foreground hover:text-foreground hover:bg-muted/50"
+              key={id}
+              onClick={() => setActiveTab(id as any)}
+              className={`flex items-center gap-1.5 px-4 py-2 text-[10px] font-terminal uppercase tracking-widest transition-all border-r border-[hsla(148,100%,66%,0.12)] last:border-r-0 ${
+                activeTab === id
+                  ? "bg-[hsla(148,100%,66%,0.09)] text-[hsl(var(--phosphor))] border-b-2 border-b-[hsl(var(--phosphor))]"
+                  : "text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--phosphor-bright))] hover:bg-[hsla(148,100%,66%,0.05)]"
               }`}
+              style={activeTab === id ? { textShadow: "0 0 10px hsla(148,100%,66%,0.70)" } : {}}
             >
-              {tab === "history" ? "Activity Feed" : tab === "benchmarks" ? "Live Benchmarks" : "Protocol Info"}
+              <Icon className="w-3 h-3" />
+              {label}
             </button>
           ))}
         </div>
 
         {loading && (
           <div className="flex items-center justify-center py-16">
-            <Loader2 className="w-8 h-8 animate-spin text-muted-foreground" />
+            <div className="flex flex-col items-center gap-3">
+              <span className="font-terminal text-[10px] uppercase tracking-[0.22em] text-[hsl(var(--phosphor-dim))] animate-pulse">
+                loading protocol data...
+              </span>
+              <span className="inline-block w-2 h-4 bg-[hsl(var(--phosphor))] animate-blink" />
+            </div>
           </div>
         )}
 
         {error && !stats && (
-          <div className="flex items-center gap-3 bg-red-500/10 border border-red-500/30 rounded-xl p-4 mb-8">
-            <AlertCircle className="w-5 h-5 text-red-400 shrink-0" />
-            <div>
-              <p className="font-medium text-red-400 text-sm">Failed to load stats</p>
-              <p className="text-xs text-muted-foreground mt-0.5">{error}</p>
+          <motion.div 
+            initial={{ opacity: 0, y: 10 }}
+            animate={{ opacity: 1, y: 0 }}
+            className="panel border-[hsla(4,75%,57%,0.3)] p-4 mb-8"
+          >
+            <div className="flex items-center gap-3">
+              <AlertCircle className="w-4 h-4 text-[hsl(var(--accent-red))] shrink-0" />
+              <div>
+                <p className="font-terminal text-[hsl(var(--accent-red))] text-[10px] uppercase tracking-widest">[✗] Failed to load stats</p>
+                <p className="text-xs text-[hsl(var(--muted-foreground))] mt-0.5 font-terminal">{error}</p>
+              </div>
             </div>
-          </div>
+          </motion.div>
         )}
 
         {/* Stats Cards */}
         {stats && (
           <div className="grid sm:grid-cols-3 gap-4 mb-8">
             {[
-              { icon: Activity, label: "Total Decisions", value: stats.total_decisions, color: "#9945ff" },
-              { icon: CheckCircle2, label: "On-chain Executed", value: stats.on_chain_executed, color: "#14f195" },
+              { icon: Database, label: "Total Decisions", value: stats.total_decisions, color: "#9945ff" },
+              { icon: CheckCircle2, label: "On-chain Executed", value: stats.on_chain_executed, color: "#00ff41" },
               { icon: Shield, label: "Safe Mode Triggered", value: stats.safe_mode_triggered, color: "#f97316" },
             ].map(({ icon: Icon, label, value, color }) => (
-              <div key={label} className="bg-card border border-border rounded-2xl p-6 hover:border-[#9945ff]/30 transition-all">
-                <div className="w-10 h-10 rounded-xl flex items-center justify-center mb-4" style={{ background: color + "20" }}>
-                  <Icon className="w-5 h-5" style={{ color }} />
+              <TerminalCard key={label} title={label.toLowerCase().replace(" ", "_")}>
+                <div className="flex items-center gap-3">
+                  <div className="w-9 h-9 flex items-center justify-center" style={{ background: color + "15", border: `1px solid ${color}30` }}>
+                    <Icon className="w-4 h-4" style={{ color }} />
+                  </div>
+                  <div>
+                    <p className="text-3xl font-bold tabular-nums font-terminal" style={{ color, textShadow: `0 0 18px ${color}90, 0 0 36px ${color}38` }}>{value}</p>
+                    <p className="text-xs text-[hsl(var(--muted-foreground))]">{label}</p>
+                  </div>
                 </div>
-                <p className="text-3xl font-bold tabular-nums">{value}</p>
-                <p className="text-sm text-muted-foreground mt-1">{label}</p>
-              </div>
+              </TerminalCard>
             ))}
           </div>
         )}
 
-        {/* Activity Feed Tab */}
+        {/* Activity Feed Tab - Terminal Log Style */}
         {activeTab === "history" && (
           <div className="space-y-4">
             {/* Filter bar */}
             {connected && (
-              <div className="flex items-center gap-2 mb-4">
-                <Filter className="w-4 h-4 text-muted-foreground" />
+              <div className="flex items-center gap-2 mb-4 flex-wrap">
+                <Filter className="w-3.5 h-3.5 text-[hsl(var(--phosphor-dim))]" />
+                <span className="font-terminal text-[9px] text-[hsl(var(--phosphor-dim))] uppercase tracking-widest opacity-60">filter</span>
                 {["all", "rebalance", "decision", "deposit", "withdraw"].map((f) => (
                   <button
                     key={f}
                     onClick={() => setFilter(f)}
-                    className={`px-3 py-1.5 text-xs rounded-lg font-medium transition-all capitalize ${
+                    className={`px-3 py-1 text-[10px] font-terminal uppercase tracking-widest transition-all ${
                       filter === f
-                        ? "bg-[#9945ff]/20 text-[#9945ff] border border-[#9945ff]/30"
-                        : "bg-muted/30 text-muted-foreground hover:text-foreground"
+                        ? "bg-[hsla(148,76%,42%,0.1)] text-[hsl(var(--phosphor))] border border-[hsla(148,76%,42%,0.3)]"
+                        : "bg-[hsl(var(--bg-surface))] text-[hsl(var(--muted-foreground))] border border-[hsl(var(--border))] hover:text-[hsl(var(--phosphor-bright))]"
                     }`}
                   >
                     {f}
@@ -189,60 +201,80 @@ export default function ActivityPage() {
               </div>
             )}
 
-            {/* Events Timeline */}
+            {/* Events Timeline - Terminal Style */}
             {events.length > 0 ? (
-              <div className="bg-card border border-border rounded-2xl overflow-hidden">
-                <div className="divide-y divide-border">
+              <div className="panel overflow-hidden">
+                <div className="bg-[hsl(var(--bg-surface))] px-4 py-2 border-b border-[hsl(var(--border))] flex items-center gap-2">
+                  <span className="status-dot" />
+                  <span className="font-terminal text-[9px] uppercase tracking-[0.2em] text-[hsl(var(--phosphor-dim))]">$ tail -f /var/log/kaovault/activity.log</span>
+                </div>
+                <div className="divide-y divide-[hsl(var(--border))]">
                   {events.map((event, i) => {
-                    const Icon = EVENT_ICONS[event.type] || Activity;
-                    const color = EVENT_COLORS[event.type] || "#9945ff";
-                    const label = EVENT_LABELS[event.type] || event.type;
-
+                    const config = EVENT_CONFIG[event.type] || { icon: Activity, color: "#9945ff", label: event.type.toUpperCase(), kaomoji: "( ͡° ͜ʖ ͡°)" };
+                    const Icon = config.icon;
+                    const timestamp = event.timestamp ? new Date(event.timestamp) : null;
+                    
                     return (
-                      <div key={i} className="flex items-start gap-4 p-4 hover:bg-muted/20 transition-colors">
-                        <div
-                          className="w-9 h-9 rounded-xl flex items-center justify-center shrink-0 mt-0.5"
-                          style={{ background: color + "15" }}
-                        >
-                          <Icon className="w-4 h-4" style={{ color }} />
+                      <motion.div 
+                        key={i} 
+                        initial={{ opacity: 0, x: -10 }}
+                        animate={{ opacity: 1, x: 0 }}
+                        transition={{ delay: i * 0.05 }}
+                        className="flex items-start gap-4 p-4 hover:bg-[hsl(var(--bg-surface))]/50 transition-colors"
+                      >
+                        <div className="flex flex-col items-center gap-1">
+                          <div
+                            className="w-8 h-8 flex items-center justify-center shrink-0"
+                            style={{ background: config.color + "20", border: `1px solid ${config.color}50`, boxShadow: `0 0 14px ${config.color}25` }}
+                          >
+                            <Icon className="w-4 h-4" style={{ color: config.color }} />
+                          </div>
+                          <span className="font-terminal text-[13px] opacity-60" style={{ textShadow: `0 0 8px ${config.color}60` }}>{config.kaomoji}</span>
                         </div>
                         <div className="flex-1 min-w-0">
                           <div className="flex items-center gap-2 mb-1">
-                            <span className="text-sm font-semibold">{label}</span>
+                            <span className="text-xs font-terminal font-bold" style={{ color: config.color, textShadow: `0 0 10px ${config.color}70` }}>
+                              [{config.label}]
+                            </span>
                             {event.safe_mode && (
-                              <span className="text-[10px] px-1.5 py-0.5 rounded bg-orange-500/20 text-orange-400">Safe Mode</span>
+                              <span className="text-[9px] px-1.5 py-0.5 bg-[hsla(45,90%,55%,0.12)] text-[hsl(var(--accent-yellow))] font-terminal border border-[hsla(45,90%,55%,0.2)] uppercase tracking-widest">
+                                safe_mode
+                              </span>
                             )}
                             {event.on_chain_executed && (
-                              <span className="text-[10px] px-1.5 py-0.5 rounded bg-green-500/20 text-green-400">On-chain ✓</span>
+                              <span className="text-[9px] px-1.5 py-0.5 bg-[hsla(148,100%,66%,0.12)] text-[hsl(var(--phosphor))] font-terminal border border-[hsla(148,100%,66%,0.35)] uppercase tracking-widest"
+                                style={{ textShadow: "0 0 8px hsla(148,100%,66%,0.70)", boxShadow: "0 0 10px hsla(148,100%,66%,0.12)" }}>
+                                [✓] on_chain
+                              </span>
                             )}
                             {event.sequence !== undefined && (
-                              <span className="text-[10px] text-muted-foreground">#{event.sequence}</span>
+                              <span className="text-[10px] text-[hsl(var(--phosphor-dim))] font-terminal opacity-60">#{event.sequence}</span>
                             )}
                           </div>
 
-                          {/* Allocation display for rebalance/decision */}
+                          {/* Allocation display */}
                           {event.staking_bps !== undefined && (
-                            <div className="flex gap-3 text-xs text-muted-foreground mb-1">
-                              <span>Stake: <b className="text-foreground">{(event.staking_bps! / 100).toFixed(0)}%</b></span>
-                              <span>Lend: <b className="text-foreground">{(event.lending_bps! / 100).toFixed(0)}%</b></span>
-                              <span>Trade: <b className="text-foreground">{(event.trading_bps! / 100).toFixed(0)}%</b></span>
+                            <div className="flex gap-3 text-xs text-[hsl(var(--muted-foreground))] mb-1 font-terminal">
+                              <span>stake: <b className="text-[hsl(var(--phosphor))]">{(event.staking_bps! / 100).toFixed(0)}%</b></span>
+                              <span>lend: <b className="text-[hsl(var(--accent-purple))]">{(event.lending_bps! / 100).toFixed(0)}%</b></span>
+                              <span>trade: <b className="text-[hsl(var(--accent-orange))]">{(event.trading_bps! / 100).toFixed(0)}%</b></span>
                               {event.confidence !== undefined && (
-                                <span>Conf: <b className="text-foreground">{event.confidence}%</b></span>
+                                <span>conf: <b className="text-[hsl(var(--accent-cyan))]">{event.confidence}%</b></span>
                               )}
                             </div>
                           )}
 
-                          {/* Amount for deposit/withdraw */}
+                          {/* Amount */}
                           {event.amount_lamports !== undefined && (
-                            <p className="text-xs text-muted-foreground">
-                              Amount: <b className="text-foreground">{formatSol(event.amount_lamports)}</b> SOL
+                            <p className="text-xs text-[hsl(var(--muted-foreground))] font-terminal">
+                              amount: <b className="text-[hsl(var(--foreground))]">{formatSol(event.amount_lamports)}</b> SOL
                             </p>
                           )}
 
-                          {/* Reasoning snippet */}
+                          {/* Reasoning */}
                           {event.reasoning && (
-                            <p className="text-xs text-muted-foreground mt-1 line-clamp-2 italic">
-                              &ldquo;{event.reasoning}&rdquo;
+                            <p className="text-xs text-[hsl(var(--phosphor-dim))] mt-1 line-clamp-2 font-terminal opacity-60">
+                              // {event.reasoning}
                             </p>
                           )}
 
@@ -254,7 +286,7 @@ export default function ActivityPage() {
                                   href={explorerUrl(event.submit_tx, "tx")}
                                   target="_blank"
                                   rel="noopener noreferrer"
-                                  className="text-[10px] text-[#9945ff] hover:text-[#14f195] flex items-center gap-1"
+                                  className="text-[10px] text-[hsl(var(--accent-purple))] hover:text-[hsl(var(--phosphor))] flex items-center gap-1 font-terminal"
                                 >
                                   Submit TX <ExternalLink className="w-3 h-3" />
                                 </a>
@@ -264,7 +296,7 @@ export default function ActivityPage() {
                                   href={explorerUrl(event.execute_tx, "tx")}
                                   target="_blank"
                                   rel="noopener noreferrer"
-                                  className="text-[10px] text-[#14f195] hover:text-[#9945ff] flex items-center gap-1"
+                                  className="text-[10px] text-[hsl(var(--phosphor))] hover:text-[hsl(var(--accent-purple))] flex items-center gap-1 font-terminal"
                                 >
                                   Execute TX <ExternalLink className="w-3 h-3" />
                                 </a>
@@ -273,93 +305,93 @@ export default function ActivityPage() {
                           )}
                         </div>
 
-                        <div className="text-xs text-muted-foreground text-right shrink-0">
-                          {event.timestamp ? new Date(event.timestamp).toLocaleDateString() : "—"}
+                        <div className="text-xs text-[hsl(var(--phosphor-dim))] text-right shrink-0 font-terminal opacity-80">
+                          {timestamp ? timestamp.toLocaleDateString() : "—"}
                           <br />
-                          {event.timestamp ? new Date(event.timestamp).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : ""}
+                          {timestamp ? timestamp.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : ""}
                           {event.sol_price_usd ? (
                             <div className="mt-1 text-[10px]">${event.sol_price_usd.toFixed(2)}</div>
                           ) : null}
                         </div>
-                      </div>
+                      </motion.div>
                     );
                   })}
                 </div>
               </div>
             ) : connected ? (
-              <div className="bg-card border border-border rounded-2xl p-12 text-center">
-                <Activity className="w-10 h-10 mx-auto mb-3 text-muted-foreground/50" />
-                <p className="text-muted-foreground">No activity yet</p>
-                <p className="text-xs text-muted-foreground/60 mt-1">Activity will appear after your vault processes its first decision</p>
+              <div className="panel p-12 text-center">
+                <span className="font-terminal text-[10px] uppercase tracking-[0.22em] text-[hsl(var(--phosphor-dim))] block mb-2">
+                  $ cat /var/log/kaovault/activity.log
+                </span>
+                <p className="text-xs text-[hsl(var(--muted-foreground))] font-terminal"># No activity yet. Create a vault to begin.</p>
               </div>
             ) : (
-              <div className="bg-card border border-border rounded-2xl p-12 text-center">
-                <Activity className="w-10 h-10 mx-auto mb-3 text-muted-foreground/50" />
-                <p className="text-muted-foreground">Connect your wallet to see your activity</p>
+              <div className="panel p-12 text-center">
+                <span className="font-terminal text-[10px] uppercase tracking-[0.22em] text-[hsl(var(--phosphor-dim))] block mb-2">
+                  $ connect_wallet --required
+                </span>
+                <p className="text-xs text-[hsl(var(--muted-foreground))] font-terminal"># Connect wallet to view activity stream</p>
               </div>
             )}
           </div>
         )}
 
-        {/* Benchmarks Tab — Dynamic data from YieldFetcher API */}
+        {/* Benchmarks Tab */}
         {activeTab === "benchmarks" && (
           <div className="space-y-4">
             {benchmarks ? (
               <>
-                <div className="bg-card border border-border rounded-2xl p-6">
+                <TerminalCard title="live_yields" icon={<BarChart3 className="w-4 h-4" />}>
                   <div className="flex items-center justify-between mb-4">
-                    <h2 className="font-semibold">Live DeFi Yields</h2>
-                    <span className="text-xs text-muted-foreground">
-                      Updated: {new Date(benchmarks.timestamp * 1000).toLocaleTimeString()}
+                    <p className="font-terminal text-[9px] uppercase tracking-widest text-[hsl(var(--phosphor-dim))] opacity-70">$ yields --live --all</p>
+                    <span className="text-[9px] text-[hsl(var(--phosphor-dim))] font-terminal opacity-60">
+                      updated: {new Date(benchmarks.timestamp * 1000).toLocaleTimeString()}
                     </span>
                   </div>
                   <div className="grid gap-3">
                     {benchmarks.protocols.map((p, i) => (
-                      <div key={i} className="flex items-center justify-between py-3 border-b border-border last:border-0">
+                      <div key={i} className="flex items-center justify-between py-3 border-b border-[hsl(var(--border))] last:border-0">
                         <div>
-                          <p className="text-sm font-medium">{p.name}</p>
-                          <p className="text-xs text-muted-foreground">{p.strategy}{p.token ? ` (${p.token})` : ""}</p>
+                          <p className="text-sm font-medium font-terminal">{p.name}</p>
+                          <p className="text-xs text-[hsl(var(--muted-foreground))]">{p.strategy}{p.token ? ` (${p.token})` : ""}</p>
                         </div>
                         <div className="text-right">
-                          <p className="text-lg font-bold tabular-nums" style={{ color: p.apy > 5 ? "#14f195" : "#e2e8f0" }}>
+                          <p className="text-lg font-bold tabular-nums font-terminal" style={{ color: p.apy > 5 ? "hsl(148,76%,42%)" : "hsl(var(--foreground))" }}>
                             {p.apy.toFixed(2)}%
                           </p>
                           {p.utilization !== undefined && (
-                            <p className="text-[10px] text-muted-foreground">Util: {p.utilization}%</p>
+                            <p className="text-[10px] text-[hsl(var(--muted-foreground))] font-terminal">util: {p.utilization}%</p>
                           )}
                           {p.tvl_sol !== undefined && (
-                            <p className="text-[10px] text-muted-foreground">TVL: {(p.tvl_sol / 1e6).toFixed(1)}M SOL</p>
+                            <p className="text-[10px] text-[hsl(var(--muted-foreground))] font-terminal">tvl: {(p.tvl_sol / 1e6).toFixed(1)}M SOL</p>
                           )}
                         </div>
                       </div>
                     ))}
                   </div>
-                </div>
+                </TerminalCard>
 
                 <div className="grid sm:grid-cols-2 gap-4">
-                  <div className="bg-card border border-border rounded-2xl p-6">
-                    <div className="w-10 h-10 rounded-xl flex items-center justify-center mb-3 bg-green-500/10">
-                      <TrendingUp className="w-5 h-5 text-green-400" />
-                    </div>
-                    <p className="text-xs text-muted-foreground">Best Lending Rate</p>
-                    <p className="text-2xl font-bold text-[#14f195] mt-1">{benchmarks.best_lending.apy.toFixed(2)}%</p>
-                    <p className="text-xs text-muted-foreground mt-0.5 capitalize">{benchmarks.best_lending.protocol}</p>
-                  </div>
-                  <div className="bg-card border border-border rounded-2xl p-6">
-                    <div className="w-10 h-10 rounded-xl flex items-center justify-center mb-3 bg-purple-500/10">
-                      <Zap className="w-5 h-5 text-purple-400" />
-                    </div>
-                    <p className="text-xs text-muted-foreground">Jupiter 24h Volume</p>
-                    <p className="text-2xl font-bold mt-1">${(benchmarks.jupiter_24h_volume_usd / 1e9).toFixed(2)}B</p>
-                    <p className="text-xs text-muted-foreground mt-0.5">
-                      Price impact: {benchmarks.jupiter_price_impact_bps.toFixed(1)} bps
+                  <TerminalCard title="best_lending" icon={<TrendingUp className="w-4 h-4" />}>
+                    <p className="text-xs text-[hsl(var(--muted-foreground))] mb-2">$ yields --best --lending</p>
+                    <p className="text-2xl font-bold text-[hsl(var(--phosphor))] text-shadow-phosphor mt-1 font-terminal">{benchmarks.best_lending.apy.toFixed(2)}%</p>
+                    <p className="text-xs text-[hsl(var(--muted-foreground))] mt-0.5 capitalize font-terminal">{benchmarks.best_lending.protocol}</p>
+                  </TerminalCard>
+                  <TerminalCard title="jupiter_volume" icon={<Zap className="w-4 h-4" />}>
+                    <p className="text-xs text-[hsl(var(--muted-foreground))] mb-2">$ jupiter --volume 24h</p>
+                    <p className="text-2xl font-bold mt-1 font-terminal text-[hsl(var(--accent-cyan))]" style={{ textShadow: "0 0 16px hsla(185,80%,52%,0.70)" }}>${(benchmarks.jupiter_24h_volume_usd / 1e9).toFixed(2)}B</p>
+                    <p className="text-xs text-[hsl(var(--muted-foreground))] mt-0.5 font-terminal">
+                      impact: {benchmarks.jupiter_price_impact_bps.toFixed(1)} bps
                     </p>
-                  </div>
+                  </TerminalCard>
                 </div>
               </>
             ) : (
               <div className="flex items-center justify-center py-16">
-                <Loader2 className="w-8 h-8 animate-spin text-muted-foreground" />
+                <div className="flex flex-col items-center gap-3">
+                  <span className="font-terminal text-[10px] uppercase tracking-[0.22em] text-[hsl(var(--phosphor-dim))] animate-pulse">loading benchmarks...</span>
+                  <span className="inline-block w-2 h-4 bg-[hsl(var(--phosphor))] animate-blink" />
+                </div>
               </div>
             )}
           </div>
@@ -367,38 +399,44 @@ export default function ActivityPage() {
 
         {/* Protocol Info Tab */}
         {activeTab === "protocol" && (
-          <div className="bg-card border border-border rounded-2xl p-6">
-            <h2 className="font-semibold mb-4">Program Details</h2>
+          <TerminalCard title="system_info" icon={<Cpu className="w-4 h-4" />}>
+            <p className="font-terminal text-[9px] uppercase tracking-[0.2em] text-[hsl(var(--phosphor-dim))] mb-4 opacity-70">$ kaovault --version --full</p>
             <div className="space-y-3 text-sm">
-              <div className="flex items-center justify-between py-2 border-b border-border">
-                <span className="text-muted-foreground">Program ID</span>
+              <div className="flex items-center justify-between py-2 border-b border-[hsl(var(--border))]">
+                <span className="text-[hsl(var(--muted-foreground))] font-terminal">program_id</span>
                 <div className="flex items-center gap-2">
-                  <code className="text-[#14f195] text-xs font-mono">{PROGRAM_ID.slice(0, 20)}...</code>
+                  <code className="text-[hsl(var(--phosphor))] text-xs font-terminal">{PROGRAM_ID.slice(0, 20)}...</code>
                   <a href={explorerUrl(PROGRAM_ID, "account")} target="_blank" rel="noopener noreferrer"
-                    className="text-[#9945ff] hover:text-[#14f195] transition-colors">
+                    className="text-[hsl(var(--accent-purple))] hover:text-[hsl(var(--phosphor))] transition-colors">
                     <ExternalLink className="w-3.5 h-3.5" />
                   </a>
                 </div>
               </div>
               {[
-                { label: "Network", value: getNetworkLabel(SOLANA_CLUSTER) },
-                { label: "Framework", value: "Anchor 0.32.1" },
-                { label: "AI Engine", value: "MPT + scikit-learn HistGradientBoosting" },
-                { label: "LLM Reasoning", value: "Claude 3 Haiku" },
-                { label: "Decision Interval", value: "Every 15 minutes" },
-                { label: "Safe Mode Threshold", value: "Confidence < 60 or Volatility > 80" },
-                { label: "Protocols Integrated", value: "Marinade, marginfi, Kamino, Jupiter" },
-                { label: "Performance Fee", value: "10% (configurable, max 30%)" },
-                { label: "Circuit Breaker", value: "Dynamic threshold from AI" },
-                { label: "Notifications", value: "Telegram bot + Webhooks" },
-              ].map(({ label, value }, i, arr) => (
-                <div key={label} className={"flex justify-between py-2" + (i < arr.length - 1 ? " border-b border-border" : "")}>
-                  <span className="text-muted-foreground">{label}</span>
-                  <span className="text-right">{value}</span>
+                { label: "network",             value: getNetworkLabel(SOLANA_CLUSTER),      online: true  },
+                { label: "framework",            value: "Anchor 0.32.1",                      online: false },
+                { label: "ai_engine",            value: "MPT + scikit-learn HGB",             online: true  },
+                { label: "llm_reasoning",        value: "Claude 3 Haiku",                     online: true  },
+                { label: "decision_interval",    value: "15 minutes",                         online: false },
+                { label: "safe_mode_threshold",  value: "conf < 60 || vol > 80",              online: false },
+                { label: "protocols",            value: "Marinade · marginfi · Jupiter",      online: true  },
+                { label: "performance_fee",      value: "10% on profit only",                 online: false },
+                { label: "circuit_breaker",      value: "Dynamic AI threshold",               online: true  },
+                { label: "notifications",        value: "Telegram + Webhooks",               online: true  },
+              ].map(({ label, value, online }, i, arr) => (
+                <div key={label} className={`flex justify-between items-center py-2 font-terminal text-xs ${i < arr.length - 1 ? "border-b border-[hsl(var(--border))]" : ""}`}>
+                  <span className="text-[hsl(var(--muted-foreground))]">{label}</span>
+                  <span className="flex items-center gap-2 text-right">
+                    {online && (
+                      <span className="w-1.5 h-1.5 rounded-full bg-[hsl(var(--phosphor))] animate-pulse shrink-0"
+                        style={{ boxShadow: "0 0 6px hsl(var(--phosphor))" }} />
+                    )}
+                    <span className={online ? "text-[hsl(var(--phosphor))]" : ""}>{value}</span>
+                  </span>
                 </div>
               ))}
             </div>
-          </div>
+          </TerminalCard>
         )}
       </div>
     </div>

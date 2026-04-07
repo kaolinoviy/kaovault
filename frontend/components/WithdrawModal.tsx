@@ -6,15 +6,16 @@ import { PublicKey, Transaction } from "@solana/web3.js";
 import { PROGRAM_ID, LAMPORTS_PER_SOL } from "@/lib/constants";
 import { getVaultPda, getInstructionDiscriminator } from "@/lib/solana";
 import { X, Loader2, CheckCircle2, AlertTriangle } from "lucide-react";
-// F-1 FIX: Removed bn.js — using native BigInt for consistency with DepositModal
+// f-1 fix: removed bn.js - using native bigint for consistency with depositmodal
 
 interface Props {
   currentValue: number;
   onClose: () => void;
   onSuccess: () => void;
+  vaultPubkey: string;
 }
 
-export default function WithdrawModal({ currentValue, onClose, onSuccess }: Props) {
+export default function WithdrawModal({ currentValue, onClose, onSuccess, vaultPubkey }: Props) {
   const { publicKey, signTransaction } = useWallet();
   const { connection } = useConnection();
   const [loading, setLoading] = useState(false);
@@ -23,8 +24,8 @@ export default function WithdrawModal({ currentValue, onClose, onSuccess }: Prop
   const [amount, setAmount] = useState("");
   const [isEmergency, setIsEmergency] = useState(false);
 
-  // Vault PDA must retain ~0.002 SOL for rent-exemption on partial withdraw.
-  // Emergency withdraw handles this differently (closes the account).
+  // vault pda must retain ~0.002 sol for rent-exemption on partial withdraw
+  // emergency withdraw handles this differently (closes the account)
   const RENT_EXEMPT_LAMPORTS = 2_039_280; // ~0.002 SOL for VaultState account
   const partialMaxLamports = Math.max(0, currentValue - RENT_EXEMPT_LAMPORTS);
   const maxSol = isEmergency
@@ -38,12 +39,12 @@ export default function WithdrawModal({ currentValue, onClose, onSuccess }: Prop
 
     try {
       const programId = new PublicKey(PROGRAM_ID);
-      const [vaultPda] = getVaultPda(publicKey);
+      const vaultPda = new PublicKey(vaultPubkey);
       const { blockhash } = await connection.getLatestBlockhash();
       const tx = new Transaction({ recentBlockhash: blockhash, feePayer: publicKey });
 
       if (isEmergency) {
-        // Emergency: withdraw all, deactivate vault
+        // emergency: withdraw all, deactivate vault
         const discriminator = await getInstructionDiscriminator("emergency_withdraw");
         tx.add({
           programId,
@@ -54,7 +55,7 @@ export default function WithdrawModal({ currentValue, onClose, onSuccess }: Prop
           data: discriminator,
         });
       } else {
-        // Partial: withdraw specific amount
+        // partial: withdraw specific amount
         const solAmount = parseFloat(amount);
         if (isNaN(solAmount) || solAmount <= 0 || solAmount > maxSol) {
           setError(`Enter a valid amount between 0 and ${maxSol.toFixed(4)} SOL`);

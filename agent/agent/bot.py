@@ -1,18 +1,6 @@
-"""
-Telegram Bot for KaoVault — Real-time AI notifications.
-
-Features:
-- /start — Welcome message
-- /link <wallet> — Subscribe to vault alerts (persisted in PostgreSQL)
-- /unlink <wallet> — Unsubscribe from a wallet
-- /status — Show vault status for all linked wallets
-- /apy — Show APY for linked vaults
-- /portfolio — Show portfolio allocation breakdown
-- /help — Command reference
-
-Wallet→TG mappings are stored in PostgreSQL (TelegramLink table)
-so they survive container restarts.
-"""
+# telegram bot for kaovault
+# commands: /start /link /unlink /status /apy /portfolio /help
+# wallet mappings in postgresql
 import os
 import asyncio
 import logging
@@ -40,7 +28,7 @@ if TELEGRAM_BOT_TOKEN and TELEGRAM_BOT_TOKEN != "PLACEHOLDER_TOKEN_HERE":
     )
 
 
-# ── Database helpers ─────────────────────────────────────────────────────
+# database helpers
 
 async def _get_session():
     """Lazy import to avoid circular dependency with DB engine."""
@@ -125,7 +113,7 @@ async def _get_all_subscribers_for_wallet(wallet: str) -> list[int]:
         await session.close()
 
 
-# ── Command Handlers ─────────────────────────────────────────────────────
+# command handlers
 
 @dp.message(Command("start"))
 async def send_welcome(message: types.Message):
@@ -346,7 +334,7 @@ async def portfolio_cmd(message: types.Message):
     await message.answer("\n".join(lines))
 
 
-# ── Notification Functions (called by agent loop) ────────────────────────
+# notification functions (called by agent loop)
 
 async def broadcast_rebalance_notification(
     vault_owner: str,
@@ -398,6 +386,34 @@ async def broadcast_circuit_breaker_alert(vault_owner: str, drawdown_pct: float)
             await bot.send_message(chat_id=tg_user_id, text=msg)
         except Exception as e:
             log.error(f"Failed to send circuit breaker alert to {tg_user_id}: {e}")
+
+
+async def broadcast_timelock_alert(
+    vault_owner: str,
+    sequence: int,
+    trading_bps: int,
+    reasoning: str,
+):
+    """Alert users when a high-risk decision enters the timelock phase."""
+    if not bot:
+        return
+
+    msg = (
+        f"⏳ <b>High-Risk Decision Timelocked</b>\n\n"
+        f"💼 Vault: <code>{vault_owner[:8]}...{vault_owner[-4:]}</code>\n"
+        f"⚠️ <b>Trading Allocation</b>: {trading_bps/100:.1f}%\n"
+        f"This decision has entered a 2-hour timelock phase.\n\n"
+        f"🧠 <b>AI Rationale</b>: <i>{reasoning[:200]}</i>\n\n"
+        f"If you do not agree with this allocation, you can veto this decision "
+        f"directly through the smart contract to switch to Safe Mode."
+    )
+
+    subscribers = await _get_all_subscribers_for_wallet(vault_owner)
+    for tg_user_id in subscribers:
+        try:
+            await bot.send_message(chat_id=tg_user_id, text=msg)
+        except Exception as e:
+            log.error(f"Failed to send timelock alert to {tg_user_id}: {e}")
 
 
 async def broadcast_daily_summary(vault_owner: str, apy_data: dict, value_sol: float):

@@ -10,6 +10,9 @@ frontend/.next
 # Rust build artifacts
 target
 
+# Anchor test ledger (large binary data)
+.anchor
+
 # Python
 __pycache__
 *.pyc

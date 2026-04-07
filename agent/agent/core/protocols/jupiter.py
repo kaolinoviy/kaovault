@@ -76,16 +76,7 @@ class JupiterProtocol:
         slippage_bps: int = 50,
         max_retries: int = 3,
     ) -> Optional[SwapQuote]:
-        """
-        Get a swap quote from Jupiter with retry and exponential backoff.
-
-        Args:
-            input_mint: Input token mint address
-            output_mint: Output token mint address
-            amount: Amount in smallest unit (lamports for SOL)
-            slippage_bps: Slippage tolerance in basis points
-            max_retries: Number of retries on transient failures
-        """
+        """get a swap quote from jupiter with retry and exponential backoff."""
         import asyncio
 
         last_error = None
@@ -165,13 +156,8 @@ class JupiterProtocol:
         user_pubkey: str,
     ) -> Optional[list[SwapInstruction]]:
         """
-        Get decomposed swap instructions from Jupiter.
-        Uses /swap-instructions endpoint which returns individual instructions
-        that can be forwarded through CPI.
-
-        Args:
-            quote: SwapQuote from get_quote()
-            user_pubkey: The wallet executing the swap (vault PDA)
+        get decomposed swap instructions from jupiter.
+        uses /swap-instructions — returns individual instructions that can be forwarded through cpi.
         """
         try:
             payload = {

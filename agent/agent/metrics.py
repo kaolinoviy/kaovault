@@ -1,7 +1,4 @@
-"""
-Prometheus metrics — extracted into a standalone module to avoid circular imports
-between agent.main and agent.core.agent_loop.
-"""
+# prometheus metrics
 from prometheus_client import Counter, Gauge, Histogram
 
 DECISIONS_TOTAL = Counter(

@@ -6,5 +6,6 @@ for forwarding through the kaovault execute_cpi instruction.
 from agent.core.protocols.marinade import MarinadeProtocol
 from agent.core.protocols.jupiter import JupiterProtocol
 from agent.core.protocols.marginfi import MarginfiProtocol
+from agent.core.protocols.kamino import KaminoProtocol
 
-__all__ = ["MarinadeProtocol", "JupiterProtocol", "MarginfiProtocol"]
+__all__ = ["MarinadeProtocol", "JupiterProtocol", "MarginfiProtocol", "KaminoProtocol"]

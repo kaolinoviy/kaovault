@@ -1,13 +1,6 @@
-"""
-Fetches real-time and historical yield/APY data from Solana DeFi protocols.
-Sources:
-  - Marinade Finance API  → liquid staking APY
-  - marginfi API          → lending/borrowing rates
-  - Kamino Finance API    → lending rates
-  - Jupiter               → swap volume & fee APY proxy
-
-Data is persisted to CSV for ML model training on real protocol yields.
-"""
+# fetches yield data from solana defi protocols
+# marinade, marginfi, kamino, jupiter apis
+# saves to csv for ml training
 import asyncio
 import csv
 import time
@@ -27,7 +20,7 @@ log = structlog.get_logger()
 class ProtocolYields:
     """Snapshot of real-time yields across all integrated protocols."""
     timestamp: int
-    # Marinade liquid staking
+    # marinade liquid staking
     marinade_apy: float           # e.g. 7.2 = 7.2%
     marinade_tvl_sol: float       # total SOL staked
     marinade_msol_price: float    # mSOL/SOL exchange rate
@@ -36,11 +29,11 @@ class ProtocolYields:
     marginfi_usdc_supply_apy: float
     marginfi_sol_borrow_apy: float
     marginfi_sol_utilization: float  # 0-1
-    # Kamino lending
+    # kamino lending
     kamino_sol_supply_apy: float
     kamino_usdc_supply_apy: float
     kamino_sol_utilization: float
-    # Jupiter trading volume (proxy for trading opportunity)
+    # jupiter trading volume (proxy for trading opportunity)
     jupiter_24h_volume_usd: float
     jupiter_sol_usdc_price_impact_bps: float  # for 1 SOL swap
 
@@ -65,7 +58,7 @@ class YieldFetcher:
     so one API being down doesn't break the entire pipeline.
     """
 
-    # ── API endpoints ────────────────────────────────────────────────
+    # ── api endpoints ────────────────────────────────────────────────
     MARINADE_STATS_URL = "https://api.marinade.finance/msol/apy/30d"
     MARINADE_TVL_URL = "https://api.marinade.finance/tlv"
     MARINADE_PRICE_URL = "https://api.marinade.finance/msol/price_sol"
@@ -78,7 +71,7 @@ class YieldFetcher:
     JUPITER_PRICE_URL = "https://price.jup.ag/v6/price"
     JUPITER_QUOTE_URL = "https://quote-api.jup.ag/v6/quote"
 
-    # SOL and USDC mint addresses (mainnet)
+    # sol and usdc mint addresses (mainnet)
     SOL_MINT = "So11111111111111111111111111111111111111112"
     USDC_MINT = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"
     MSOL_MINT = "mSoLzYCxHdYgdzU16g5QSh3i5K3z3KZK7ytfqcJm7So"
@@ -90,16 +83,16 @@ class YieldFetcher:
     async def close(self):
         await self._http.aclose()
 
-    # ── Marinade ─────────────────────────────────────────────────────
+    # ── marinade ─────────────────────────────────────────────────────
 
     @retry(stop=stop_after_attempt(2), wait=wait_exponential(min=1, max=5))
     async def fetch_marinade_apy(self) -> Optional[float]:
-        """Fetch 30-day average APY from Marinade Finance."""
+        # fetch 30-day average apy from marinade finance
         try:
             r = await self._http.get(self.MARINADE_STATS_URL)
             r.raise_for_status()
             data = r.json()
-            # API returns decimal (e.g. 0.072 for 7.2%)
+            # api returns decimal (e.g. 0.072 for 7.2%)
             apy = float(data) * 100 if isinstance(data, (int, float)) else float(data.get("value", data.get("apy", 0))) * 100
             return apy
         except Exception as e:
@@ -167,7 +160,7 @@ class YieldFetcher:
             log.warning("yield.marginfi.failed", error=str(e))
             return result
 
-    # ── Kamino ───────────────────────────────────────────────────────
+    # ── kamino ───────────────────────────────────────────────────────
 
     @retry(stop=stop_after_attempt(2), wait=wait_exponential(min=1, max=5))
     async def fetch_kamino_rates(self) -> dict:
@@ -200,7 +193,7 @@ class YieldFetcher:
             log.warning("yield.kamino.failed", error=str(e))
             return result
 
-    # ── Jupiter ──────────────────────────────────────────────────────
+    # ── jupiter ──────────────────────────────────────────────────────
 
     @retry(stop=stop_after_attempt(2), wait=wait_exponential(min=1, max=5))
     async def fetch_jupiter_volume(self) -> Optional[float]:
@@ -237,7 +230,7 @@ class YieldFetcher:
             log.warning("yield.jupiter.impact.failed", error=str(e))
             return None
 
-    # ── Aggregate ────────────────────────────────────────────────────
+    # ── aggregate ────────────────────────────────────────────────────
 
     async def fetch_all_yields(self) -> ProtocolYields:
         """
@@ -264,7 +257,7 @@ class YieldFetcher:
             """Return val if it's a valid dict with expected keys, otherwise default."""
             if isinstance(val, Exception) or val is None or not isinstance(val, dict):
                 return default
-            # Ensure all expected keys exist
+            # ensure all expected keys exist
             return {k: val.get(k, v) for k, v in default.items()}
 
         marinade_apy = _safe(results[0], 6.8)

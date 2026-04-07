@@ -70,4 +70,52 @@ pub enum VaultError {
     InvalidVaultIndex,
     #[msg("Auto-compound is disabled for this vault")]
     AutoCompoundDisabled,
+    #[msg("Timelock is active, cannot execute yet")]
+    TimelockActive,
+    #[msg("Timelock has expired, cannot veto")]
+    TimelockExpired,
+    #[msg("No timelock active for this decision")]
+    NoTimelock,
+    #[msg("Insufficient governance tokens to create proposal")]
+    InsufficientGovernanceTokens,
+    #[msg("Proposal title too long (max 100 chars)")]
+    InvalidProposalTitle,
+    #[msg("Proposal description too long (max 1000 chars)")]
+    InvalidProposalDescription,
+    #[msg("Voting period has ended")]
+    VotingPeriodEnded,
+    #[msg("Voting period is still active")]
+    VotingPeriodActive,
+    #[msg("Already voted on this proposal")]
+    AlreadyVoted,
+    #[msg("Quorum not met — insufficient participation")]
+    QuorumNotMet,
+    #[msg("Proposal not approved — insufficient votes")]
+    ProposalNotApproved,
+    #[msg("Proposal has expired")]
+    ProposalExpired,
+    #[msg("DAO not yet initialized")]
+    DaoNotInitialized,
+    #[msg("Multisig is already enabled")]
+    MultisigAlreadyEnabled,
+    #[msg("Invalid multisig threshold (must be 2-5)")]
+    InvalidMultisigThreshold,
+    #[msg("Multisig approval not satisfied — insufficient valid signatures")]
+    MultisigNotSatisfied,
+    #[msg("Insurance fund is inactive")]
+    InsuranceFundInactive,
+    #[msg("Claim amount exceeds maximum payout limit")]
+    ClaimExceedsMaxPayout,
+    #[msg("Claim is not in pending status")]
+    ClaimNotPending,
+    #[msg("Insufficient funds in insurance pool")]
+    InsufficientInsuranceFunds,
+    #[msg("MEV protection triggered — slippage too high or suspicious routing")]
+    MevProtectionTriggered,
+    #[msg("Emergency pause is currently active")]
+    EmergencyPauseActive,
+    #[msg("Contract is not currently paused")]
+    NotPaused,
+    #[msg("Emergency pause already triggered")]
+    AlreadyPaused,
 }

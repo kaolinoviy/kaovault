@@ -264,16 +264,57 @@ class MarginfiProtocol:
         )
 
     @staticmethod
+    def build_borrow_ix(
+        vault_pda: Pubkey,
+        amount_lamports: int,
+        bank: Pubkey = MARGINFI_SOL_BANK,
+    ) -> CpiInstruction:
+        """
+        Build a marginfi lending borrow instruction (Yield Looping).
+        """
+        marginfi_account = find_marginfi_account_pda(vault_pda, MARGINFI_GROUP)
+        vault_wsol_ata = get_associated_token_address(vault_pda, WSOL_MINT)
+
+        bank_liquidity_vault, _ = Pubkey.find_program_address(
+            [b"liquidity_vault", bytes(bank)],
+            MARGINFI_PROGRAM_ID,
+        )
+        bank_liquidity_vault_auth, _ = Pubkey.find_program_address(
+            [b"liquidity_vault_auth", bytes(bank)],
+            MARGINFI_PROGRAM_ID,
+        )
+
+        # sha256("global:lending_account_borrow")[0..8] = [220, 117, 33, 219, 111, 161, 58, 237]
+        LENDING_BORROW_DISC = bytes([220, 117, 33, 219, 111, 161, 58, 237])
+        data = LENDING_BORROW_DISC + struct.pack("<Q", amount_lamports)
+
+        accounts = [
+            (MARGINFI_GROUP, False, False),
+            (marginfi_account, False, True),
+            (vault_pda, True, True),
+            (bank, False, True),
+            (vault_wsol_ata, False, True),
+            (bank_liquidity_vault_auth, False, False),
+            (bank_liquidity_vault, False, True),
+            (TOKEN_PROGRAM_ID, False, False),
+        ]
+
+        log.info("marginfi.borrow.built", vault=str(vault_pda), amount=amount_lamports)
+        return CpiInstruction(
+            program_id=MARGINFI_PROGRAM_ID,
+            data=data,
+            accounts=accounts,
+        )
+
+    @staticmethod
     async def resolve_bank_accounts(
         rpc_client,
         bank: Pubkey = MARGINFI_SOL_BANK,
     ) -> dict:
         """
-        Fetch bank account data from chain to resolve liquidity vault addresses.
-        Returns dict with 'liquidity_vault' and 'liquidity_vault_authority' pubkeys.
-
-        In production, this reads the on-chain Bank account and extracts
-        the liquidity vault PDA addresses.
+        fetch bank account data from chain to resolve liquidity vault addresses.
+        reads the on-chain Bank account and extracts liquidity vault PDA addresses.
+        returns dict with 'liquidity_vault' and 'liquidity_vault_authority' pubkeys.
         """
         try:
             # Bank liquidity vault is a PDA: seeds = [b"liquidity_vault", bank_key]

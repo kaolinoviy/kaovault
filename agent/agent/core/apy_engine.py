@@ -1,9 +1,6 @@
-"""
-APY Calculation Engine.
+# apy calculation engine - computes trailing 7d, 30d, and all-time apy from vault snapshots
+# also provides usd-denominated values using latest sol price
 
-Computes trailing 7d, 30d, and all-time annualized APY from vault snapshots.
-Also provides USD-denominated values using latest SOL price.
-"""
 import math
 from datetime import datetime, timedelta, timezone
 from typing import Optional
@@ -19,24 +16,13 @@ def calculate_apy(
     current_value: int,
     first_deposit_ts: Optional[int] = None,
 ) -> dict:
-    """
-    Calculate trailing APYs from vault snapshot history.
-
-    Args:
-        snapshots: List of {'value_lamports': int, 'recorded_at': str} dicts, sorted oldest→newest
-        deposited_lamports: Total deposited (cost basis)
-        current_value: Current vault value in lamports
-        first_deposit_ts: Unix timestamp of first deposit (for all-time APY)
-
-    Returns:
-        {
-            "apy_7d": float,       # annualized return over last 7 days
-            "apy_30d": float,      # annualized return over last 30 days
-            "apy_all_time": float, # annualized return since first deposit
-            "daily_return_7d": float,  # average daily return (last 7d)
-            "total_return_pct": float, # total return percentage
-        }
-    """
+    # calculate trailing apys from vault snapshot history
+    # snapshots: list of {'value_lamports': int, 'recorded_at': str} dicts, sorted oldest->newest
+    # deposited_lamports: total deposited (cost basis)
+    # current_value: current vault value in lamports
+    # first_deposit_ts: unix timestamp of first deposit (for all-time apy)
+    
+    # returns dict with apy_7d, apy_30d, apy_all_time, daily_return_7d, total_return_pct
     result = {
         "apy_7d": 0.0,
         "apy_30d": 0.0,
@@ -48,7 +34,7 @@ def calculate_apy(
     if not snapshots or deposited_lamports == 0:
         return result
 
-    # Total return %
+    # total return %
     if deposited_lamports > 0:
         result["total_return_pct"] = (
             (current_value - deposited_lamports) / deposited_lamports
@@ -56,7 +42,7 @@ def calculate_apy(
 
     now = datetime.now(timezone.utc)
 
-    # Parse snapshot timestamps
+    # parse snapshot timestamps
     parsed = []
     for s in snapshots:
         ts_str = s.get("recorded_at", "")
@@ -65,7 +51,7 @@ def calculate_apy(
             continue
         try:
             if isinstance(ts_str, str):
-                # Handle both ISO and common Postgres formats
+                # handle both iso and common postgres formats
                 ts = datetime.fromisoformat(ts_str.replace("Z", "+00:00"))
             else:
                 ts = ts_str
@@ -80,14 +66,14 @@ def calculate_apy(
 
     parsed.sort(key=lambda x: x["ts"])
 
-    # 7-day trailing APY
+    # 7-day trailing apy
     result["apy_7d"] = _trailing_apy(parsed, current_value, days=7, now=now)
     result["daily_return_7d"] = result["apy_7d"] / 365 if result["apy_7d"] else 0.0
 
-    # 30-day trailing APY
+    # 30-day trailing apy
     result["apy_30d"] = _trailing_apy(parsed, current_value, days=30, now=now)
 
-    # All-time APY
+    # all-time apy
     if first_deposit_ts and first_deposit_ts > 0:
         deposit_dt = datetime.fromtimestamp(first_deposit_ts, tz=timezone.utc)
         days_active = max(1, (now - deposit_dt).total_seconds() / 86400)
@@ -98,7 +84,7 @@ def calculate_apy(
                     (1 + total_return) ** (365 / days_active) - 1
                 ) * 100
     elif len(parsed) >= 2:
-        # Fallback: use oldest snapshot
+        # fallback: use oldest snapshot
         oldest = parsed[0]
         days = max(1, (now - oldest["ts"]).total_seconds() / 86400)
         if oldest["value"] > 0:
@@ -117,7 +103,7 @@ def _trailing_apy(
     days: int,
     now: datetime,
 ) -> float:
-    """Calculate annualized return over the last N days."""
+    # calculate annualized return over the last n days
     cutoff = now - timedelta(days=days)
     relevant = [p for p in parsed if p["ts"] >= cutoff]
 
@@ -134,21 +120,20 @@ def _trailing_apy(
     if period_return <= -1.0:
         return -100.0
 
-    # Annualize
+    # annualize
     try:
         apy = ((1 + period_return) ** (365 / actual_days) - 1) * 100
     except (OverflowError, ValueError):
         apy = 0.0
 
-    # Clamp to reasonable range
+    # clamp to reasonable range
     return max(-100.0, min(10000.0, apy))
 
 
 def add_usd_values(data: dict, sol_price_usd: float) -> dict:
-    """
-    Enrich a data dict with USD-equivalent values.
-    Converts any *_lamports fields to *_usd fields.
-    """
+    # enrich a data dict with usd-equivalent values
+    # converts any *_lamports fields to *_usd fields
+    
     lamports_per_sol = 1_000_000_000
     enriched = dict(data)
 
@@ -157,7 +142,7 @@ def add_usd_values(data: dict, sol_price_usd: float) -> dict:
             usd_key = key.replace("_lamports", "_usd")
             enriched[usd_key] = round(value / lamports_per_sol * sol_price_usd, 2)
 
-    # Also add SOL price for transparency
+    # also add sol price for transparency
     enriched["sol_price_usd"] = sol_price_usd
 
     return enriched

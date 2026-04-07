@@ -1,6 +1,6 @@
-export const PROGRAM_ID = "GG4PP13Emtk3zo9yPS1BghuVr6EjpXU6Qfh9LDid8Sr6";
+export const PROGRAM_ID = "7ecQJ2tCBJ72wNswxjdexWoin2p3nu7y4totC2Ve3SsX";
 export const AGENT_API_URL = process.env.NEXT_PUBLIC_AGENT_API_URL || "/api/agent";
-// API key is now server-side only (see app/api/trigger/route.ts)
+// api key is now server-side only (see app/api/trigger/route.ts)
 export const SOLANA_RPC = process.env.NEXT_PUBLIC_SOLANA_RPC || "https://api.devnet.solana.com";
 export const SOLANA_CLUSTER = process.env.NEXT_PUBLIC_SOLANA_CLUSTER || "devnet";
 

@@ -1,0 +1,52 @@
+Ledger location: .anchor/test-ledger
+Log: .anchor/test-ledger/validator.log
+Initializing...
+Waiting for fees to stabilize 1...
+Waiting for fees to stabilize 2...
+Connecting...
+Unable to connect to validator: Client error: .anchor/test-ledger/admin.rpc does not exist
+Unable to connect to validator: Client error: .anchor/test-ledger/admin.rpc does not exist
+Unable to connect to validator: Client error: .anchor/test-ledger/admin.rpc does not exist
+Unable to connect to validator: Client error: .anchor/test-ledger/admin.rpc does not exist
+Unable to connect to validator: Client error: .anchor/test-ledger/admin.rpc does not exist
+Unable to connect to validator: Client error: .anchor/test-ledger/admin.rpc does not exist
+Unable to connect to validator: Client error: .anchor/test-ledger/admin.rpc does not exist
+Unable to connect to validator: Client error: .anchor/test-ledger/admin.rpc does not exist
+Unable to connect to validator: Client error: .anchor/test-ledger/admin.rpc does not exist
+Unable to connect to validator: Client error: .anchor/test-ledger/admin.rpc does not exist
+Unable to connect to validator: Client error: .anchor/test-ledger/admin.rpc does not exist
+Unable to connect to validator: Client error: .anchor/test-ledger/admin.rpc does not exist
+Unable to connect to validator: Client error: .anchor/test-ledger/admin.rpc does not exist
+Unable to connect to validator: Client error: .anchor/test-ledger/admin.rpc does not exist
+Unable to connect to validator: Client error: .anchor/test-ledger/admin.rpc does not exist
+Unable to connect to validator: Client error: .anchor/test-ledger/admin.rpc does not exist
+Unable to connect to validator: Client error: .anchor/test-ledger/admin.rpc does not exist
+Unable to connect to validator: Client error: .anchor/test-ledger/admin.rpc does not exist
+Unable to connect to validator: Client error: .anchor/test-ledger/admin.rpc does not exist
+Unable to connect to validator: Client error: .anchor/test-ledger/admin.rpc does not exist
+Unable to connect to validator: Client error: .anchor/test-ledger/admin.rpc does not exist
+Unable to connect to validator: Client error: .anchor/test-ledger/admin.rpc does not exist
+Unable to connect to validator: Client error: .anchor/test-ledger/admin.rpc does not exist
+Unable to connect to validator: Client error: .anchor/test-ledger/admin.rpc does not exist
+Unable to connect to validator: Client error: .anchor/test-ledger/admin.rpc does not exist
+Unable to connect to validator: Client error: .anchor/test-ledger/admin.rpc does not exist
+Unable to connect to validator: Client error: .anchor/test-ledger/admin.rpc does not exist
+Unable to connect to validator: Client error: .anchor/test-ledger/admin.rpc does not exist
+Unable to connect to validator: Client error: .anchor/test-ledger/admin.rpc does not exist
+Unable to connect to validator: Client error: .anchor/test-ledger/admin.rpc does not exist
+Unable to connect to validator: Client error: .anchor/test-ledger/admin.rpc does not exist
+Unable to connect to validator: Client error: .anchor/test-ledger/admin.rpc does not exist
+Unable to connect to validator: Client error: .anchor/test-ledger/admin.rpc does not exist
+Unable to connect to validator: Client error: .anchor/test-ledger/admin.rpc does not exist
+Unable to connect to validator: Client error: .anchor/test-ledger/admin.rpc does not exist
+Unable to connect to validator: Client error: .anchor/test-ledger/admin.rpc does not exist
+Unable to connect to validator: Client error: .anchor/test-ledger/admin.rpc does not exist
+Unable to connect to validator: Client error: .anchor/test-ledger/admin.rpc does not exist
+Unable to connect to validator: Client error: .anchor/test-ledger/admin.rpc does not exist
+Unable to connect to validator: Client error: .anchor/test-ledger/admin.rpc does not exist
+Unable to connect to validator: Client error: .anchor/test-ledger/admin.rpc does not exist
+Unable to connect to validator: Client error: .anchor/test-ledger/admin.rpc does not exist
+Unable to connect to validator: Client error: .anchor/test-ledger/admin.rpc does not exist
+Unable to connect to validator: Client error: .anchor/test-ledger/admin.rpc does not exist
+Unable to connect to validator: Client error: .anchor/test-ledger/admin.rpc does not exist
+Unable to connect to validator: Client error: .anchor/test-ledger/admin.rpc does not exist

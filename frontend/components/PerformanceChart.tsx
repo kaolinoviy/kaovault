@@ -1,5 +1,6 @@
 "use client";
 
+import { useState, useMemo } from "react";
 import {
   AreaChart,
   Area,
@@ -9,15 +10,48 @@ import {
   Tooltip,
   ResponsiveContainer,
 } from "recharts";
-import { format } from "date-fns";
+import { format, subHours, subDays } from "date-fns";
 import { Snapshot } from "@/lib/api";
 import { lamportsToSol } from "@/lib/solana";
+
+type TimeRange = "6h" | "12h" | "24h" | "7d" | "all";
+
+const TIME_RANGES: { key: TimeRange; label: string }[] = [
+  { key: "6h", label: "6H" },
+  { key: "12h", label: "12H" },
+  { key: "24h", label: "24H" },
+  { key: "7d", label: "7D" },
+  { key: "all", label: "All" },
+];
 
 interface Props {
   snapshots: Snapshot[];
 }
 
 export default function PerformanceChart({ snapshots }: Props) {
+  const [range, setRange] = useState<TimeRange>("24h");
+
+  const data = useMemo(() => {
+    const now = new Date();
+    const cutoff =
+      range === "6h" ? subHours(now, 6) :
+      range === "12h" ? subHours(now, 12) :
+      range === "24h" ? subDays(now, 1) :
+      range === "7d" ? subDays(now, 7) :
+      new Date(0);
+
+    const timeFmt = range === "7d" || range === "all" ? "MMM d" : "HH:mm";
+
+    return [...snapshots]
+      .reverse()
+      .filter((s) => new Date(s.recorded_at) >= cutoff)
+      .map((s) => ({
+        time: format(new Date(s.recorded_at), timeFmt),
+        value: parseFloat(lamportsToSol(s.value_lamports).toFixed(4)),
+        deposited: parseFloat(lamportsToSol(s.deposited_lamports).toFixed(4)),
+      }));
+  }, [snapshots, range]);
+
   if (!snapshots.length) {
     return (
       <div className="h-[200px] flex items-center justify-center text-muted-foreground text-sm">
@@ -26,18 +60,25 @@ export default function PerformanceChart({ snapshots }: Props) {
     );
   }
 
-  const data = [...snapshots]
-    .reverse()
-    .map((s) => ({
-      time: format(new Date(s.recorded_at), "HH:mm"),
-      value: parseFloat(lamportsToSol(s.value_lamports).toFixed(4)),
-      deposited: parseFloat(lamportsToSol(s.deposited_lamports).toFixed(4)),
-    }));
-
   const isProfit =
     data.length > 1 && data[data.length - 1].value >= data[0].value;
 
   return (
+    <div>
+      <div className="flex gap-1 mb-3">
+        {TIME_RANGES.map(({ key, label }) => (
+          <button
+            key={key}
+            onClick={() => setRange(key)}
+            className={"px-2.5 py-1 rounded-md text-xs font-medium transition-colors " +
+              (range === key
+                ? "bg-accent text-foreground"
+                : "text-muted-foreground hover:text-foreground hover:bg-accent/50")}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
     <ResponsiveContainer width="100%" height={200}>
       <AreaChart data={data} margin={{ top: 5, right: 5, left: 0, bottom: 5 }}>
         <defs>
@@ -103,5 +144,6 @@ export default function PerformanceChart({ snapshots }: Props) {
         />
       </AreaChart>
     </ResponsiveContainer>
+    </div>
   );
 }

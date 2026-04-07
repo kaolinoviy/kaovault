@@ -1,12 +1,10 @@
 use anchor_lang::prelude::*;
-use anchor_lang::system_program;
+
 
 use crate::constants::*;
 use crate::errors::VaultError;
 use crate::events::*;
 use crate::state::*;
-
-// ── Initialize Protocol Treasury ──────────────────────────────────────────
 
 #[derive(Accounts)]
 pub struct InitTreasury<'info> {
@@ -37,15 +35,11 @@ pub fn init_treasury(ctx: Context<InitTreasury>) -> Result<()> {
     Ok(())
 }
 
-// ── Collect Performance Fee ─────────────────────────────────────────────
-// Called by the agent after update_vault_value detects profit.
-// Deducts fee from vault profit and transfers to treasury PDA.
-
 #[derive(Accounts)]
 pub struct CollectPerformanceFee<'info> {
     #[account(
         mut,
-        seeds = [VAULT_SEED, vault_state.owner.as_ref()],
+        seeds = [VAULT_SEED, vault_state.owner.as_ref(), &[vault_state.vault_index]],
         bump = vault_state.bump,
     )]
     pub vault_state: Account<'info, VaultState>,
@@ -75,7 +69,6 @@ pub fn collect_performance_fee(ctx: Context<CollectPerformanceFee>) -> Result<()
     let vault = &mut ctx.accounts.vault_state;
     let treasury = &mut ctx.accounts.treasury_state;
 
-    // Only collect fee if there is realized profit
     require!(vault.current_value > vault.deposited_amount, VaultError::NoProfitToCompound);
 
     let profit = vault.current_value
@@ -95,24 +88,12 @@ pub fn collect_performance_fee(ctx: Context<CollectPerformanceFee>) -> Result<()
         return Ok(());
     }
 
-    // Transfer fee from vault PDA to treasury PDA via system_program
-    // Vault PDA signs via seeds
-    let owner_key = vault.owner;
-    let seeds = &[
-        VAULT_SEED,
-        owner_key.as_ref(),
-        &[vault.bump],
-    ];
-    let signer_seeds = &[&seeds[..]];
-
     let vault_info = vault.to_account_info();
     let treasury_info = treasury.to_account_info();
 
-    // Direct lamport transfer from vault PDA
     **vault_info.try_borrow_mut_lamports()? -= fee_amount;
     **treasury_info.try_borrow_mut_lamports()? += fee_amount;
 
-    // Update tracking
     vault.total_fees_paid = vault.total_fees_paid
         .checked_add(fee_amount)
         .ok_or(VaultError::Overflow)?;
@@ -132,17 +113,10 @@ pub fn collect_performance_fee(ctx: Context<CollectPerformanceFee>) -> Result<()
         timestamp: Clock::get()?.unix_timestamp,
     });
 
-    msg!(
-        "Performance fee collected: {} lamports from vault {}",
-        fee_amount,
-        vault.owner
-    );
+    msg!("Performance fee collected: {} lamports from vault {}", fee_amount, vault.owner);
 
     Ok(())
 }
-
-// ── Update Fee Config ───────────────────────────────────────────────────
-// Vault owner can adjust their performance fee (within limits)
 
 #[derive(Accounts)]
 pub struct UpdateFeeConfig<'info> {
@@ -163,17 +137,10 @@ pub fn update_fee_config(ctx: Context<UpdateFeeConfig>, new_fee_bps: u16) -> Res
     let vault = &mut ctx.accounts.vault_state;
     vault.performance_fee_bps = new_fee_bps;
 
-    msg!(
-        "Fee config updated: fee_bps={} for vault {}",
-        new_fee_bps,
-        vault.owner
-    );
+    msg!("Fee config updated: fee_bps={} for vault {}", new_fee_bps, vault.owner);
 
     Ok(())
 }
-
-// ── Withdraw Treasury ───────────────────────────────────────────────────
-// Protocol authority can withdraw accumulated fees
 
 #[derive(Accounts)]
 pub struct WithdrawTreasury<'info> {
@@ -199,8 +166,14 @@ pub fn withdraw_treasury(ctx: Context<WithdrawTreasury>, amount: u64) -> Result<
 
     require!(amount <= available, VaultError::InsufficientFunds);
 
-    // Transfer from treasury PDA to authority
     let treasury_info = treasury.to_account_info();
+    let rent_exempt_min = Rent::get()?.minimum_balance(treasury_info.data_len());
+    let post_withdrawal = treasury_info.lamports()
+        .checked_sub(amount)
+        .ok_or(VaultError::InsufficientFunds)?;
+    // keep enough lamports for rent
+    require!(post_withdrawal >= rent_exempt_min, VaultError::InsufficientFunds);
+
     let authority_info = ctx.accounts.authority.to_account_info();
 
     **treasury_info.try_borrow_mut_lamports()? -= amount;

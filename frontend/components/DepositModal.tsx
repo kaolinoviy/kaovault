@@ -10,9 +10,10 @@ import { X, Loader2, CheckCircle2, AlertTriangle } from "lucide-react";
 interface Props {
   onClose: () => void;
   onSuccess: () => void;
+  vaultPubkey: string;
 }
 
-export default function DepositModal({ onClose, onSuccess }: Props) {
+export default function DepositModal({ onClose, onSuccess, vaultPubkey }: Props) {
   const { publicKey, signTransaction } = useWallet();
   const { connection } = useConnection();
   const [amount, setAmount] = useState("");
@@ -30,7 +31,7 @@ export default function DepositModal({ onClose, onSuccess }: Props) {
 
     try {
       const programId = new PublicKey(PROGRAM_ID);
-      const [vaultPda] = getVaultPda(publicKey);
+      const vaultPda = new PublicKey(vaultPubkey);
 
       const discriminator = await getInstructionDiscriminator("deposit");
       const amountBuf = Buffer.alloc(8);

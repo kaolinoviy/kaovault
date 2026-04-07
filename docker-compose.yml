@@ -8,6 +8,7 @@ services:
     environment:
       POSTGRES_DB: kaovault
       POSTGRES_USER: kaovault
+      POSTGRES_PASSWORD: ${DB_PASSWORD}
     # No external port mapping — only accessible within docker network
     expose:
       - "5432"
@@ -54,8 +55,12 @@ services:
     deploy:
       resources:
         limits:
+          # PyTorch 2.5.1 requires ~700 MB to load; ensemble model + numpy/pandas/sklearn
+          # needs ~2.5 GB peak. Minimum VPS requirement: 4 GB RAM total.
+          memory: 3072M
+          cpus: '1.00'
+        reservations:
           memory: 1024M
-          cpus: '0.80'
     logging:
       driver: "json-file"
       options:
@@ -139,9 +144,79 @@ services:
     profiles:
       - production
 
+  # ─── Prometheus (metrics collection) ────────────────────────────────────────
+  prometheus:
+    image: prom/prometheus:v2.51.2
+    container_name: kaovault-prometheus
+    restart: unless-stopped
+    command:
+      - "--config.file=/etc/prometheus/prometheus.yml"
+      - "--storage.tsdb.path=/prometheus"
+      - "--storage.tsdb.retention.time=30d"
+      - "--web.enable-lifecycle"
+    volumes:
+      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./monitoring/alerts:/etc/prometheus/alerts:ro
+      - prometheus_data:/prometheus
+    expose:
+      - "9090"
+    healthcheck:
+      test: ["CMD", "wget", "--spider", "-q", "http://localhost:9090/-/healthy"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+    profiles:
+      - monitoring
+
+  # ─── Grafana (metrics visualization) ─────────────────────────────────────────
+  grafana:
+    image: grafana/grafana:10.4.2
+    container_name: kaovault-grafana
+    restart: unless-stopped
+    depends_on:
+      - prometheus
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-changeme}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_SERVER_ROOT_URL: "%(protocol)s://%(domain)s/grafana/"
+      GF_SERVER_SERVE_FROM_SUB_PATH: "true"
+    volumes:
+      - grafana_data:/var/lib/grafana
+      - ./monitoring/grafana/datasources.yml:/etc/grafana/provisioning/datasources/datasources.yml:ro
+    expose:
+      - "3000"
+    healthcheck:
+      test: ["CMD", "wget", "--spider", "-q", "http://localhost:3000/api/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+    profiles:
+      - monitoring
+
 volumes:
   pg_data:
   model_data:
   yield_data:
   certbot_certs:
   certbot_data:
+  prometheus_data:
+  grafana_data:

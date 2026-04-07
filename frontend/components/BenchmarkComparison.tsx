@@ -19,13 +19,13 @@ export default function BenchmarkComparison({ vaultApy }: Props) {
       .finally(() => setLoading(false));
   }, []);
 
-  // Build comparison rows: KaoVault + dynamic DeFi yields + static references
+  // build comparison rows: kaovault + dynamic defi yields + static references
   const rows: { name: string; apy: number; color: string; highlight: boolean }[] = [
     { name: "KaoVault (your vault)", apy: vaultApy, color: "#14f195", highlight: true },
   ];
 
   if (benchmarks) {
-    // Add top protocol yields
+    // add top protocol yields
     for (const p of benchmarks.protocols) {
       if (p.strategy.toLowerCase().includes("staking") || p.strategy.toLowerCase().includes("sol lending")) {
         rows.push({
@@ -37,7 +37,7 @@ export default function BenchmarkComparison({ vaultApy }: Props) {
       }
     }
   } else {
-    // Fallback while loading
+    // fallback while loading
     rows.push({ name: "Marinade mSOL staking", apy: 0, color: "#9945ff", highlight: false });
   }
 

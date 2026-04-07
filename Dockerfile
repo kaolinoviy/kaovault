@@ -33,9 +33,12 @@ CMD ["/app/agent/entrypoint.sh"]
 
 
 # --- Frontend build ---
-FROM node:20.11.1-alpine3.19 AS frontend-builder
+FROM node:20.19.0-bookworm-slim AS frontend-builder
 
 WORKDIR /app/frontend
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    python3 make g++ libudev-dev && \
+    rm -rf /var/lib/apt/lists/*
 COPY frontend/package.json frontend/package-lock.json* ./
 RUN npm ci --legacy-peer-deps
 
@@ -43,7 +46,7 @@ COPY frontend/ .
 RUN npm run build
 
 
-FROM node:20.11.1-alpine3.19 AS frontend
+FROM node:20.19.0-alpine AS frontend
 
 WORKDIR /app/frontend
 COPY --from=frontend-builder /app/frontend/.next/standalone ./

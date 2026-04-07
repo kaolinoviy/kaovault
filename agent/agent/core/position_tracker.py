@@ -1,17 +1,6 @@
-"""
-Position tracker for DeFi allocations per vault.
-Knows how much SOL is currently allocated to each strategy (staking, lending, trading)
-and calculates the deltas needed to reach the new target allocation.
-
-PERSISTENCE: Positions are saved to PostgreSQL (PositionState table) after every
-CPI operation and loaded on startup. This prevents double-staking after container restarts.
-
-Flow:
-1. On startup: load from DB, then reconcile with on-chain state
-2. On each cycle: calculate delta = target - current, execute only the delta
-3. After CPI success: update in-memory tracking + save to DB
-4. Periodically: reconcile with on-chain state to catch drift
-"""
+# position tracker for defi allocations per vault
+# saves to postgresql on every cpi operation
+# loads from db on startup, reconciles with on-chain state
 import structlog
 from dataclasses import dataclass, field
 from typing import Dict, Optional
@@ -21,58 +10,55 @@ log = structlog.get_logger()
 
 @dataclass
 class VaultPosition:
-    """Current DeFi allocation state for a single vault."""
 
     vault_pubkey: str
     vault_owner: str
 
-    # Current allocations in lamports (tracked by us)
     staking_lamports: int = 0      # SOL staked via Marinade (as mSOL)
     lending_lamports: int = 0      # SOL deposited in marginfi/Kamino
     trading_lamports: int = 0      # SOL swapped via Jupiter (USDC position)
 
-    # Available SOL in vault PDA (not yet allocated)
     free_lamports: int = 0
 
-    # Total value = free + staking + lending + trading
     @property
     def total_lamports(self) -> int:
         return self.free_lamports + self.staking_lamports + self.lending_lamports + self.trading_lamports
 
-    # Latest decision sequence that was used for CPI
     last_cpi_decision_sequence: int = -1
 
 
 @dataclass
 class RebalanceOrder:
-    """Delta operations needed to reach target allocation."""
 
-    # Negative = withdraw from protocol, Positive = deposit into protocol
     staking_delta: int = 0
     lending_delta: int = 0
     trading_delta: int = 0
 
+    # Which lending protocol to use: "marginfi" or "kamino"
+    # Set dynamically based on best available lending rate
+    lending_protocol: str = "marginfi"
+
     # Ordered operations: withdrawals first, then deposits
     @property
     def withdrawals(self) -> list[tuple[str, int]]:
-        """Operations that free up SOL (must execute first)."""
+        # operations that free up sol (must execute first)
         ops = []
         if self.staking_delta < 0:
             ops.append(("unstake_marinade", abs(self.staking_delta)))
         if self.lending_delta < 0:
-            ops.append(("withdraw_marginfi", abs(self.lending_delta)))
+            ops.append((f"withdraw_{self.lending_protocol}", abs(self.lending_delta)))
         if self.trading_delta < 0:
             ops.append(("swap_usdc_to_sol", abs(self.trading_delta)))
         return ops
 
     @property
     def deposits(self) -> list[tuple[str, int]]:
-        """Operations that allocate SOL (execute after withdrawals)."""
+        # operations that allocate sol (execute after withdrawals)
         ops = []
         if self.staking_delta > 0:
             ops.append(("stake_marinade", self.staking_delta))
         if self.lending_delta > 0:
-            ops.append(("deposit_marginfi", self.lending_delta))
+            ops.append((f"deposit_{self.lending_protocol}", self.lending_delta))
         if self.trading_delta > 0:
             ops.append(("swap_sol_to_usdc", self.trading_delta))
         return ops
@@ -83,11 +69,8 @@ class RebalanceOrder:
 
 
 class PositionTracker:
-    """
-    Tracks and reconciles DeFi positions across all vaults.
-    Persists to PostgreSQL (PositionState table) on every mutation,
-    and loads from DB on startup to survive container restarts.
-    """
+    # tracks and reconciles defi positions across all vaults
+    # persists to postgresql on every mutation, loads from db on startup
 
     def __init__(self):
         self._positions: Dict[str, VaultPosition] = {}
@@ -97,7 +80,7 @@ class PositionTracker:
         """Load all persisted positions from PostgreSQL on startup."""
         if self._db_loaded:
             return
-        try:
+        # lpsql
             from agent.db.engine import AsyncSessionLocal
             from agent.db.models import PositionState
             from sqlalchemy import select
@@ -208,20 +191,8 @@ class PositionTracker:
         threshold_bps: int = 500,
     ) -> RebalanceOrder:
         """
-        Calculate the rebalance orders needed to reach target allocation.
-
-        Returns a RebalanceOrder with deltas in lamports:
-        - Positive delta = deposit more into protocol
-        - Negative delta = withdraw from protocol
-
-        Args:
-            vault_pubkey: Vault to rebalance
-            total_value: Total vault value in lamports (from on-chain)
-            target_staking_bps: Target staking allocation in BPS
-            target_lending_bps: Target lending allocation in BPS
-            target_trading_bps: Target trading allocation in BPS
-            min_trade_lamports: Minimum lamports per operation
-            threshold_bps: Minimum drift in BPS before rebalancing
+        calculate rebalance orders to reach target allocation.
+        returns a RebalanceOrder with deltas in lamports (positive = deposit, negative = withdraw).
         """
         pos = self.get_position(vault_pubkey)
 
@@ -359,15 +330,8 @@ class PositionTracker:
         usdc_balance_lamports: int = 0,
     ):
         """
-        Reconcile tracked positions with on-chain reality.
-        Called periodically to catch drift from failed/partial CPI execution.
-
-        Args:
-            vault_pubkey: Vault to reconcile
-            vault_pda_balance: Raw SOL lamports in the vault PDA
-            msol_balance_lamports: SOL-equivalent of mSOL in vault's mSOL ATA
-            marginfi_deposit_lamports: SOL deposited in marginfi
-            usdc_balance_lamports: SOL-equivalent of USDC in vault's USDC ATA
+        reconcile tracked positions with on-chain reality.
+        called periodically to catch drift from failed or partial cpi execution.
         """
         pos = self.get_position(vault_pubkey)
         old_total = pos.total_lamports

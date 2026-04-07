@@ -1,70 +1,140 @@
 use anchor_lang::prelude::*;
+use anchor_spl::token::{self, Mint, MintTo, Burn, Token, TokenAccount};
+use anchor_spl::associated_token::AssociatedToken;
 use crate::state::*;
 use crate::constants::*;
 use crate::errors::*;
 use crate::events::*;
 
 #[derive(Accounts)]
+#[instruction(risk_profile: RiskProfile, drawdown_threshold_bps: u16, vault_index: u8)]
 pub struct InitializeVault<'info> {
     #[account(
         init,
         payer = owner,
         space = 8 + std::mem::size_of::<VaultState>() + 32,
-        seeds = [VAULT_SEED, owner.key().as_ref()],
+        seeds = [VAULT_SEED, owner.key().as_ref(), &[vault_index]],
         bump
     )]
     pub vault_state: Account<'info, VaultState>,
+    #[account(
+        seeds = [AGENT_SEED],
+        bump = agent_state.bump,
+    )]
     pub agent_state: Account<'info, AgentState>,
+    // lp share token mint — one per vault, vault pda is the mint authority
+    #[account(
+        init,
+        payer = owner,
+        mint::decimals = 9,
+        mint::authority = vault_state,
+        seeds = [LP_MINT_SEED, owner.key().as_ref(), &[vault_index]],
+        bump
+    )]
+    pub lp_mint: Account<'info, Mint>,
     #[account(mut)]
     pub owner: Signer<'info>,
+    pub token_program: Program<'info, Token>,
     pub system_program: Program<'info, System>,
+    pub rent: Sysvar<'info, Rent>,
 }
 
 #[derive(Accounts)]
 pub struct Deposit<'info> {
     #[account(
         mut,
-        seeds = [VAULT_SEED, owner.key().as_ref()],
+        seeds = [VAULT_SEED, owner.key().as_ref(), &[vault_state.vault_index]],
         bump = vault_state.bump,
         has_one = owner @ VaultError::Unauthorized,
     )]
     pub vault_state: Account<'info, VaultState>,
+    // lp mint for this vault — tokens minted proportionally to deposit
+    #[account(
+        mut,
+        seeds = [LP_MINT_SEED, owner.key().as_ref(), &[vault_state.vault_index]],
+        bump,
+        constraint = lp_mint.key() == vault_state.lp_mint @ VaultError::Unauthorized,
+    )]
+    pub lp_mint: Account<'info, Mint>,
+    // user's lp token account — created on first deposit if absent
+    #[account(
+        init_if_needed,
+        payer = owner,
+        associated_token::mint = lp_mint,
+        associated_token::authority = owner,
+    )]
+    pub user_lp_account: Account<'info, TokenAccount>,
     #[account(mut)]
     pub owner: Signer<'info>,
+    pub token_program: Program<'info, Token>,
+    pub associated_token_program: Program<'info, AssociatedToken>,
     pub system_program: Program<'info, System>,
+    pub rent: Sysvar<'info, Rent>,
 }
 
 #[derive(Accounts)]
 pub struct PartialWithdraw<'info> {
     #[account(
         mut,
-        seeds = [VAULT_SEED, owner.key().as_ref()],
+        seeds = [VAULT_SEED, owner.key().as_ref(), &[vault_state.vault_index]],
         bump = vault_state.bump,
         has_one = owner @ VaultError::Unauthorized,
     )]
     pub vault_state: Account<'info, VaultState>,
+    // lp mint — burned proportionally on partial withdrawal
+    #[account(
+        mut,
+        seeds = [LP_MINT_SEED, owner.key().as_ref(), &[vault_state.vault_index]],
+        bump,
+        constraint = lp_mint.key() == vault_state.lp_mint @ VaultError::Unauthorized,
+    )]
+    pub lp_mint: Account<'info, Mint>,
+    #[account(
+        mut,
+        associated_token::mint = lp_mint,
+        associated_token::authority = owner,
+    )]
+    pub user_lp_account: Account<'info, TokenAccount>,
     #[account(mut)]
     pub owner: Signer<'info>,
+    pub token_program: Program<'info, Token>,
+    pub associated_token_program: Program<'info, AssociatedToken>,
 }
 
 #[derive(Accounts)]
 pub struct EmergencyWithdraw<'info> {
     #[account(
         mut,
-        seeds = [VAULT_SEED, owner.key().as_ref()],
+        seeds = [VAULT_SEED, owner.key().as_ref(), &[vault_state.vault_index]],
         bump = vault_state.bump,
         has_one = owner @ VaultError::Unauthorized,
     )]
     pub vault_state: Account<'info, VaultState>,
+    // burns all remaining lp tokens on full emergency exit
+    #[account(
+        mut,
+        seeds = [LP_MINT_SEED, owner.key().as_ref(), &[vault_state.vault_index]],
+        bump,
+        constraint = lp_mint.key() == vault_state.lp_mint @ VaultError::Unauthorized,
+    )]
+    pub lp_mint: Account<'info, Mint>,
+    #[account(
+        mut,
+        associated_token::mint = lp_mint,
+        associated_token::authority = owner,
+    )]
+    pub user_lp_account: Account<'info, TokenAccount>,
     #[account(mut)]
     pub owner: Signer<'info>,
+    pub token_program: Program<'info, Token>,
+    pub associated_token_program: Program<'info, AssociatedToken>,
 }
 
 #[derive(Accounts)]
 pub struct UpdateVaultConfig<'info> {
     #[account(
         mut,
-        seeds = [VAULT_SEED, owner.key().as_ref()],
+        seeds = [VAULT_SEED, owner.key().as_ref(), &[vault_state.vault_index]],
         bump = vault_state.bump,
         has_one = owner @ VaultError::Unauthorized,
     )]
@@ -76,7 +146,7 @@ pub struct UpdateVaultConfig<'info> {
 pub struct ResetCircuitBreaker<'info> {
     #[account(
         mut,
-        seeds = [VAULT_SEED, owner.key().as_ref()],
+        seeds = [VAULT_SEED, owner.key().as_ref(), &[vault_state.vault_index]],
         bump = vault_state.bump,
         has_one = owner @ VaultError::Unauthorized,
     )]
@@ -88,7 +158,7 @@ pub struct ResetCircuitBreaker<'info> {
 pub struct DistributeYield<'info> {
     #[account(
         mut,
-        seeds = [VAULT_SEED, owner.key().as_ref()],
+        seeds = [VAULT_SEED, owner.key().as_ref(), &[vault_state.vault_index]],
         bump = vault_state.bump,
         has_one = owner @ VaultError::Unauthorized,
     )]
@@ -100,6 +170,12 @@ pub struct DistributeYield<'info> {
         bump = agent_state.bump,
     )]
     pub agent_state: Account<'info, AgentState>,
+    #[account(
+        mut,
+        seeds = [TREASURY_SEED],
+        bump = treasury_state.bump,
+    )]
+    pub treasury_state: Account<'info, TreasuryState>,
 }
 
 #[derive(Accounts)]
@@ -107,7 +183,7 @@ pub struct CloseVault<'info> {
     #[account(
         mut,
         close = owner,
-        seeds = [VAULT_SEED, owner.key().as_ref()],
+        seeds = [VAULT_SEED, owner.key().as_ref(), &[vault_state.vault_index]],
         bump = vault_state.bump,
         has_one = owner @ VaultError::Unauthorized,
     )]
@@ -117,7 +193,8 @@ pub struct CloseVault<'info> {
 }
 
 
-pub fn initialize_vault(ctx: Context<InitializeVault>, risk_profile: RiskProfile, drawdown_threshold_bps: u16) -> Result<()> {
+pub fn initialize_vault(ctx: Context<InitializeVault>, risk_profile: RiskProfile, drawdown_threshold_bps: u16, vault_index: u8) -> Result<()> {
+    require!(vault_index < MAX_VAULTS_PER_USER, VaultError::InvalidVaultIndex);
     require!(drawdown_threshold_bps >= 500 && drawdown_threshold_bps <= 5000, VaultError::InvalidDrawdownThreshold);
     require!(ctx.accounts.agent_state.is_active, VaultError::AgentNotAuthorized);
 
@@ -138,14 +215,15 @@ pub fn initialize_vault(ctx: Context<InitializeVault>, risk_profile: RiskProfile
     v.trading_allocation_bps = 1000;
     v.created_at = Clock::get()?.unix_timestamp;
     v.bump = ctx.bumps.vault_state;
-    // ── New fields for performance fee, auto-compound, multi-vault ──
     v.performance_fee_bps = DEFAULT_PERFORMANCE_FEE_BPS;
     v.total_fees_paid = 0;
-    v.auto_compound = true;  // auto-compound enabled by default
+    v.auto_compound = true;
     v.last_compound_slot = 0;
-    v.vault_index = 0;  // first vault for this user
+    v.vault_index = vault_index;
     v.cumulative_yield = 0;
     v.first_deposit_ts = 0;
+    v.lp_mint = ctx.accounts.lp_mint.key();
+    v.total_lp_supply = 0;
     Ok(())
 }
 
@@ -166,17 +244,51 @@ pub fn deposit(ctx: Context<Deposit>, amount_lamports: u64) -> Result<()> {
         ],
     )?;
 
+    // 1:1 on first deposit, proportional thereafter
+    let current_value = ctx.accounts.vault_state.current_value;
+    let total_supply = ctx.accounts.vault_state.total_lp_supply;
+    let lp_to_mint: u64 = if total_supply == 0 || current_value == 0 {
+        amount_lamports
+    } else {
+        (amount_lamports as u128)
+            .checked_mul(total_supply as u128)
+            .and_then(|x| x.checked_div(current_value as u128))
+            .unwrap_or(amount_lamports as u128) as u64
+    };
+
+    // vault pda signs the mint_to cpi
+    let vault_bump = ctx.accounts.vault_state.bump;
+    let vault_owner = ctx.accounts.vault_state.owner;
+    let vault_index = ctx.accounts.vault_state.vault_index;
+    let seeds: &[&[u8]] = &[VAULT_SEED, vault_owner.as_ref(), &[vault_index], &[vault_bump]];
+    let signer = &[seeds];
+
+    if lp_to_mint > 0 {
+        token::mint_to(
+            CpiContext::new_with_signer(
+                ctx.accounts.token_program.to_account_info(),
+                MintTo {
+                    mint: ctx.accounts.lp_mint.to_account_info(),
+                    to: ctx.accounts.user_lp_account.to_account_info(),
+                    authority: ctx.accounts.vault_state.to_account_info(),
+                },
+                signer,
+            ),
+            lp_to_mint,
+        )?;
+    }
+
     let v = &mut ctx.accounts.vault_state;
     v.deposited_amount = v.deposited_amount.checked_add(amount_lamports).ok_or(VaultError::Overflow)?;
     v.current_value = v.current_value.checked_add(amount_lamports).ok_or(VaultError::Overflow)?;
     if v.current_value > v.peak_value {
         v.peak_value = v.current_value;
     }
-    if !v.is_active {
-        // First deposit: record timestamp for APY calculation
+    if v.first_deposit_ts == 0 {
         v.first_deposit_ts = Clock::get()?.unix_timestamp;
     }
     v.is_active = true;
+    v.total_lp_supply = v.total_lp_supply.checked_add(lp_to_mint).ok_or(VaultError::Overflow)?;
 
     emit!(DepositEvent {
         vault: v.key(),
@@ -198,17 +310,40 @@ pub fn partial_withdraw(ctx: Context<PartialWithdraw>, amount_lamports: u64) -> 
     let withdrawable = vault_lamports.checked_sub(rent_exempt_min).ok_or(VaultError::InsufficientFunds)?;
     require!(amount_lamports <= withdrawable, VaultError::InsufficientFunds);
 
+    // lp tokens to burn: proportional to the fraction being withdrawn
+    let current_value = ctx.accounts.vault_state.current_value;
+    let total_supply = ctx.accounts.vault_state.total_lp_supply;
+    let lp_to_burn: u64 = if total_supply == 0 || current_value == 0 {
+        0
+    } else {
+        ((amount_lamports as u128)
+            .checked_mul(total_supply as u128)
+            .and_then(|x| x.checked_div(current_value as u128))
+            .unwrap_or(0)) as u64
+    };
+
+    if lp_to_burn > 0 && ctx.accounts.user_lp_account.amount >= lp_to_burn {
+        token::burn(
+            CpiContext::new(
+                ctx.accounts.token_program.to_account_info(),
+                Burn {
+                    mint: ctx.accounts.lp_mint.to_account_info(),
+                    from: ctx.accounts.user_lp_account.to_account_info(),
+                    authority: ctx.accounts.owner.to_account_info(),
+                },
+            ),
+            lp_to_burn,
+        )?;
+    }
+
     **vault_info.try_borrow_mut_lamports()? -= amount_lamports;
     **ctx.accounts.owner.try_borrow_mut_lamports()? += amount_lamports;
 
     let v = &mut ctx.accounts.vault_state;
-    // On-chain reality sync
     v.current_value = v.current_value.saturating_sub(amount_lamports);
     v.deposited_amount = v.deposited_amount.saturating_sub(amount_lamports);
-    // L-5 FIX: Set peak_value = current_value after withdrawal instead of subtracting
-    // the withdrawal amount. This prevents gaming the circuit breaker by repeatedly
-    // depositing/withdrawing to artificially lower peak_value.
     v.peak_value = v.current_value;
+    v.total_lp_supply = v.total_lp_supply.saturating_sub(lp_to_burn);
 
     if v.current_value == 0 {
         v.is_active = false;
@@ -232,6 +367,22 @@ pub fn emergency_withdraw(ctx: Context<EmergencyWithdraw>) -> Result<()> {
     let withdrawable = vault_lamports.checked_sub(rent_exempt_min).ok_or(VaultError::InsufficientFunds)?;
     require!(withdrawable > 0, VaultError::InsufficientFunds);
 
+    // burn all remaining lp tokens on full exit
+    let user_lp_balance = ctx.accounts.user_lp_account.amount;
+    if user_lp_balance > 0 {
+        token::burn(
+            CpiContext::new(
+                ctx.accounts.token_program.to_account_info(),
+                Burn {
+                    mint: ctx.accounts.lp_mint.to_account_info(),
+                    from: ctx.accounts.user_lp_account.to_account_info(),
+                    authority: ctx.accounts.owner.to_account_info(),
+                },
+            ),
+            user_lp_balance,
+        )?;
+    }
+
     **vault_info.try_borrow_mut_lamports()? -= withdrawable;
     **ctx.accounts.owner.try_borrow_mut_lamports()? += withdrawable;
 
@@ -239,6 +390,7 @@ pub fn emergency_withdraw(ctx: Context<EmergencyWithdraw>) -> Result<()> {
     v.current_value = 0;
     v.deposited_amount = 0;
     v.is_active = false;
+    v.total_lp_supply = v.total_lp_supply.saturating_sub(user_lp_balance);
 
     emit!(WithdrawEvent {
         vault: v.key(),
@@ -275,38 +427,72 @@ pub fn close_vault(ctx: Context<CloseVault>) -> Result<()> {
 }
 
 pub fn distribute_yield(ctx: Context<DistributeYield>) -> Result<()> {
-    let v = &mut ctx.accounts.vault_state;
-
-    require!(v.is_active, VaultError::VaultNotActive);
-    require!(!v.is_circuit_broken, VaultError::CircuitBreakerActive);
+    require!(ctx.accounts.vault_state.is_active, VaultError::VaultNotActive);
+    require!(!ctx.accounts.vault_state.is_circuit_broken, VaultError::CircuitBreakerActive);
     require!(ctx.accounts.agent_state.is_active, VaultError::AgentNotAuthorized);
 
     let vault_info = ctx.accounts.vault_state.to_account_info();
     let rent_exempt_min = Rent::get()?.minimum_balance(vault_info.data_len());
     let vault_lamports = vault_info.lamports();
     let liquid = vault_lamports.saturating_sub(rent_exempt_min);
-    let safe_current_value = liquid;
     
-    require!(safe_current_value > v.deposited_amount, VaultError::NoYieldToDistribute);
+    let deposited_amount = ctx.accounts.vault_state.deposited_amount;
+    let performance_fee_bps = ctx.accounts.vault_state.performance_fee_bps;
+    
+    require!(liquid > deposited_amount, VaultError::NoYieldToDistribute);
 
-    let profit = safe_current_value - v.deposited_amount;
-    let amount_to_send = profit.min(liquid);
+    let profit = liquid - deposited_amount;
+    require!(profit > 0, VaultError::InsufficientLiquidFunds);
+
+    let fee = (profit as u128)
+        .checked_mul(performance_fee_bps as u128)
+        .ok_or(VaultError::Overflow)? / 10_000;
+
+    let owner_amount = profit.checked_sub(fee as u64).ok_or(VaultError::Overflow)?;
+    let amount_to_send = owner_amount.min(liquid);
     require!(amount_to_send > 0, VaultError::InsufficientLiquidFunds);
 
-    // Track cumulative yield for APY calculation
-    v.cumulative_yield = v.cumulative_yield
-        .checked_add(amount_to_send)
-        .ok_or(VaultError::Overflow)?;
+    let vault_key = ctx.accounts.vault_state.key();
+    let owner_key = ctx.accounts.owner.key();
+
+    if fee > 0 {
+        let treasury_info = ctx.accounts.treasury_state.to_account_info();
+        **vault_info.try_borrow_mut_lamports()? -= fee as u64;
+        **treasury_info.try_borrow_mut_lamports()? += fee as u64;
+
+        let v = &mut ctx.accounts.vault_state;
+        v.total_fees_paid = v.total_fees_paid
+            .checked_add(fee as u64)
+            .ok_or(VaultError::Overflow)?;
+        
+        let treasury = &mut ctx.accounts.treasury_state;
+        treasury.total_fees_collected = treasury.total_fees_collected
+            .checked_add(fee as u64)
+            .ok_or(VaultError::Overflow)?;
+
+        emit!(FeeCollectedEvent {
+            vault: vault_key,
+            fee_amount: fee as u64,
+            profit,
+            fee_bps: performance_fee_bps,
+            timestamp: Clock::get()?.unix_timestamp,
+        });
+    }
 
     **vault_info.try_borrow_mut_lamports()? -= amount_to_send;
     **ctx.accounts.owner.try_borrow_mut_lamports()? += amount_to_send;
 
-    v.current_value = v.current_value.saturating_sub(amount_to_send);
+    let v = &mut ctx.accounts.vault_state;
+    v.cumulative_yield = v.cumulative_yield
+        .checked_add(profit)
+        .ok_or(VaultError::Overflow)?;
+
+    v.current_value = v.current_value.saturating_sub(amount_to_send + fee as u64);
     v.peak_value = v.current_value;
 
     emit!(YieldDistributedEvent {
-        vault: v.key(),
-        owner: ctx.accounts.owner.key(),
+        vault: vault_key,
+        owner: owner_key,
         amount: amount_to_send,
         timestamp: Clock::get()?.unix_timestamp,
     });
@@ -314,13 +500,11 @@ pub fn distribute_yield(ctx: Context<DistributeYield>) -> Result<()> {
     Ok(())
 }
 
-// ── Set Auto-Compound ───────────────────────────────────────────────
-
 #[derive(Accounts)]
 pub struct SetAutoCompound<'info> {
     #[account(
         mut,
-        seeds = [VAULT_SEED, owner.key().as_ref()],
+        seeds = [VAULT_SEED, owner.key().as_ref(), &[vault_state.vault_index]],
         bump = vault_state.bump,
         has_one = owner @ VaultError::Unauthorized,
     )]
@@ -335,17 +519,11 @@ pub fn set_auto_compound(ctx: Context<SetAutoCompound>, enabled: bool) -> Result
     Ok(())
 }
 
-// ── Compound Yield (Agent-callable) ──────────────────────────────────
-// Called by the AI agent when auto_compound is enabled.
-// Re-invests profit back into the vault after deducting performance fee to treasury.
-// Unlike distribute_yield (owner-initiated, sends profit to owner),
-// this keeps the profit working in the vault.
-
 #[derive(Accounts)]
 pub struct CompoundYield<'info> {
     #[account(
         mut,
-        seeds = [VAULT_SEED, vault_state.owner.as_ref()],
+        seeds = [VAULT_SEED, vault_state.owner.as_ref(), &[vault_state.vault_index]],
         bump = vault_state.bump,
     )]
     pub vault_state: Account<'info, VaultState>,
@@ -379,73 +557,61 @@ pub fn compound_yield(ctx: Context<CompoundYield>) -> Result<()> {
     require!(!vault.is_circuit_broken, VaultError::CircuitBreakerActive);
     require!(vault.auto_compound, VaultError::AutoCompoundDisabled);
 
-    // Calculate profit
-    require!(vault.current_value > vault.deposited_amount, VaultError::NoProfitToCompound);
-    let profit = vault.current_value
-        .checked_sub(vault.deposited_amount)
-        .ok_or(VaultError::Overflow)?;
-
+    let profit = vault.current_value.saturating_sub(vault.deposited_amount);
     require!(profit >= MIN_PROFIT_FOR_FEE, VaultError::NoProfitToCompound);
 
-    // Calculate and deduct performance fee
     let fee_bps = vault.performance_fee_bps as u64;
-    let fee_amount = profit
+    let fee = (profit as u128)
         .checked_mul(fee_bps)
-        .ok_or(VaultError::Overflow)?
-        .checked_div(10_000)
-        .ok_or(VaultError::Overflow)?;
+        .ok_or(VaultError::Overflow)? / 10_000;
 
-    // Transfer fee from vault PDA to treasury PDA
-    if fee_amount > 0 {
+    if fee > 0 {
         let vault_info = vault.to_account_info();
         let treasury_info = treasury.to_account_info();
 
-        **vault_info.try_borrow_mut_lamports()? -= fee_amount;
-        **treasury_info.try_borrow_mut_lamports()? += fee_amount;
+        **vault_info.try_borrow_mut_lamports()? -= fee as u64;
+        **treasury_info.try_borrow_mut_lamports()? += fee as u64;
 
         vault.total_fees_paid = vault.total_fees_paid
-            .checked_add(fee_amount)
+            .checked_add(fee as u64)
             .ok_or(VaultError::Overflow)?;
         vault.current_value = vault.current_value
-            .checked_sub(fee_amount)
+            .checked_sub(fee as u64)
             .ok_or(VaultError::Overflow)?;
         treasury.total_fees_collected = treasury.total_fees_collected
-            .checked_add(fee_amount)
+            .checked_add(fee as u64)
             .ok_or(VaultError::Overflow)?;
 
         emit!(FeeCollectedEvent {
             vault: vault.key(),
-            fee_amount,
+            fee_amount: fee as u64,
             profit,
             fee_bps: vault.performance_fee_bps,
             timestamp: Clock::get()?.unix_timestamp,
         });
     }
 
-    // Compound: increase deposited_amount to match current_value (profit is now "principal")
-    let compounded_amount = vault.current_value.saturating_sub(vault.deposited_amount);
     vault.deposited_amount = vault.current_value;
     vault.cumulative_yield = vault.cumulative_yield
-        .checked_add(compounded_amount)
+        .checked_add(profit)
         .ok_or(VaultError::Overflow)?;
 
-    // Update peak for circuit breaker reference
-    if vault.current_value > vault.peak_value {
+    if vault.peak_value == 0 {
         vault.peak_value = vault.current_value;
     }
     vault.last_compound_slot = Clock::get()?.slot;
 
     emit!(AutoCompoundEvent {
         vault: vault.key(),
-        yield_amount: compounded_amount,
+        yield_amount: profit,
         new_value: vault.current_value,
         timestamp: Clock::get()?.unix_timestamp,
     });
 
     msg!(
-        "Yield compounded: {} lamports (fee: {} lamports) for vault {}",
-        compounded_amount,
-        fee_amount,
+        "yield compounded: {} lamports (fee: {} lamports) for vault {}",
+        profit,
+        fee as u64,
         vault.owner
     );
 
